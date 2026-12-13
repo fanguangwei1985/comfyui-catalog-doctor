@@ -1,0 +1,758 @@
+use anyhow::{Context, Result, bail};
+use serde_json::{Value, json};
+use std::fs;
+use std::io::{Read, Write};
+use std::path::Path;
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+
+const MAX_OBJECT_INFO_BYTES: u64 = 256 * 1024 * 1024;
+const SYNTH_MARKER: &str = ".comfyui-catalog-doctor-synthetic";
+const SYNTH_MARKER_CONTENT: &str = "COMFYUI_CATALOG_DOCTOR_SYNTHETIC_V1\n";
+
+pub fn now_unix_seconds() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_secs()
+}
+
+fn decode_json_text(input: &[u8]) -> Result<String> {
+    if input.starts_with(&[0xFF, 0xFE]) {
+        let body = &input[2..];
+        if body.len() & 1 != 0 {
+            bail!("UTF-16LE input has an incomplete trailing code unit");
+        }
+        let units: Vec<u16> = body
+            .chunks_exact(2)
+            .map(|pair| u16::from_le_bytes([pair[0], pair[1]]))
+            .collect();
+        return String::from_utf16(&units).context("invalid UTF-16LE JSON text");
+    }
+
+    if input.starts_with(&[0xFE, 0xFF]) {
+        let body = &input[2..];
+        if body.len() & 1 != 0 {
+            bail!("UTF-16BE input has an incomplete trailing code unit");
+        }
+        let units: Vec<u16> = body
+            .chunks_exact(2)
+            .map(|pair| u16::from_be_bytes([pair[0], pair[1]]))
+            .collect();
+        return String::from_utf16(&units).context("invalid UTF-16BE JSON text");
+    }
+
+    let body = input.strip_prefix(&[0xEF, 0xBB, 0xBF]).unwrap_or(input);
+    String::from_utf8(body.to_vec()).context("input is neither UTF-8 nor BOM-marked UTF-16")
+}
+
+fn choice_array(specification: &Value) -> Option<&Vec<Value>> {
+    let parts = specification.as_array()?;
+    parts.first().and_then(Value::as_array).or_else(|| {
+        parts
+            .get(1)
+            .and_then(Value::as_object)
+            .and_then(|metadata| metadata.get("options"))
+            .and_then(Value::as_array)
+    })
+}
+
+pub fn analyze_object_info(input: &[u8], top: usize) -> Result<Value> {
+    let text = decode_json_text(input)?;
+    let parsed: Value =
+        serde_json::from_str(&text).context("input is not valid object_info JSON")?;
+    let nodes_object = parsed
+        .as_object()
+        .context("object_info must be a JSON object keyed by node name")?;
+
+    let mut node_rows = Vec::new();
+    let mut choice_rows = Vec::new();
+    let mut total_choices = 0usize;
+    let mut total_node_bytes = 0usize;
+
+    for (node_name, node) in nodes_object {
+        let node_bytes = serde_json::to_vec(node)?.len();
+        total_node_bytes = total_node_bytes.saturating_add(node_bytes);
+        let mut node_choice_count = 0usize;
+
+        if let Some(input_sections) = node.get("input").and_then(Value::as_object) {
+            for section_name in ["required", "optional", "hidden"] {
+                let Some(inputs) = input_sections.get(section_name).and_then(Value::as_object)
+                else {
+                    continue;
+                };
+
+                for (input_name, specification) in inputs {
+                    let Some(choices) = choice_array(specification) else {
+                        continue;
+                    };
+
+                    let choice_count = choices.len();
+                    let choice_bytes = serde_json::to_vec(choices)?.len();
+                    node_choice_count += choice_count;
+                    total_choices += choice_count;
+                    choice_rows.push(json!({
+                        "node": node_name,
+                        "section": section_name,
+                        "input": input_name,
+                        "choice_count": choice_count,
+                        "serialized_bytes": choice_bytes
+                    }));
+                }
+            }
+        }
+
+        node_rows.push(json!({
+            "node": node_name,
+            "serialized_bytes": node_bytes,
+            "input_choice_count": node_choice_count
+        }));
+    }
+
+    node_rows.sort_by(|a, b| {
+        b["serialized_bytes"]
+            .as_u64()
+            .cmp(&a["serialized_bytes"].as_u64())
+    });
+    choice_rows.sort_by(|a, b| {
+        b["serialized_bytes"]
+            .as_u64()
+            .cmp(&a["serialized_bytes"].as_u64())
+    });
+
+    let top = top.clamp(1, 100);
+    node_rows.truncate(top);
+    choice_rows.truncate(top);
+
+    Ok(json!({
+        "input_bytes": input.len(),
+        "node_count": nodes_object.len(),
+        "total_node_definition_bytes": total_node_bytes,
+        "total_input_choice_count": total_choices,
+        "largest_nodes": node_rows,
+        "largest_input_choice_lists": choice_rows,
+        "notes": [
+            "Node sizes are serialized JSON sizes of individual node definitions.",
+            "Choice counts include legacy array choices and metadata.options arrays.",
+            "Paths and endpoint hostnames are omitted from reports by default.",
+            "This is an offline analysis; it does not modify ComfyUI."
+        ]
+    }))
+}
+
+pub fn probe_object_info(url: &str, timeout_secs: u64, top: usize) -> Result<Value> {
+    if !(1..=120).contains(&timeout_secs) {
+        bail!("timeout must be between 1 and 120 seconds");
+    }
+
+    let client = reqwest::blocking::Client::builder()
+        .timeout(Duration::from_secs(timeout_secs))
+        .build()
+        .context("could not construct HTTP client")?;
+
+    let started = Instant::now();
+    let mut response = client
+        .get(url)
+        .header(reqwest::header::ACCEPT, "application/json")
+        .send()
+        .with_context(|| format!("request failed for {}", redact_endpoint(url)))?;
+
+    let status = response.status();
+    let content_type = response
+        .headers()
+        .get(reqwest::header::CONTENT_TYPE)
+        .and_then(|value| value.to_str().ok())
+        .unwrap_or("unknown")
+        .to_owned();
+
+    if !status.is_success() {
+        bail!(
+            "ComfyUI endpoint returned HTTP {} ({})",
+            status.as_u16(),
+            status.canonical_reason().unwrap_or("unknown status")
+        );
+    }
+
+    let mut body = Vec::new();
+    (&mut response)
+        .take(MAX_OBJECT_INFO_BYTES + 1)
+        .read_to_end(&mut body)
+        .context("could not read object_info response")?;
+    if body.len() as u64 > MAX_OBJECT_INFO_BYTES {
+        bail!("object_info response exceeds the 256 MiB safety limit");
+    }
+
+    let request_elapsed_ms = started.elapsed().as_millis();
+    let analysis_started = Instant::now();
+    let analysis = analyze_object_info(&body, top)?;
+    let analysis_elapsed_ms = analysis_started.elapsed().as_millis();
+
+    Ok(json!({
+        "endpoint": redact_endpoint(url),
+        "http_status": status.as_u16(),
+        "content_type": content_type,
+        "response_bytes": body.len(),
+        "request_elapsed_ms": request_elapsed_ms,
+        "analysis_elapsed_ms": analysis_elapsed_ms,
+        "total_elapsed_ms": request_elapsed_ms + analysis_elapsed_ms,
+        "analysis": analysis
+    }))
+}
+
+fn redact_endpoint(url: &str) -> String {
+    match url.split_once("://") {
+        Some((scheme, _)) => format!("{scheme}://<host>/<path-redacted>"),
+        None => "<endpoint-redacted>".to_owned(),
+    }
+}
+
+#[derive(Debug, Clone)]
+struct TimingStats {
+    samples_micros: Vec<u128>,
+}
+
+impl TimingStats {
+    fn new(samples_micros: Vec<u128>) -> Self {
+        Self { samples_micros }
+    }
+
+    fn as_json(&self) -> Value {
+        let mut sorted = self.samples_micros.clone();
+        sorted.sort_unstable();
+        let count = sorted.len();
+        let sum: u128 = sorted.iter().sum();
+        let mean = if count == 0 { 0 } else { sum / count as u128 };
+
+        json!({
+            "rounds": count,
+            "min_us": sorted.first().copied().unwrap_or(0),
+            "median_us": quantile(&sorted, 0.50),
+            "p95_us": quantile(&sorted, 0.95),
+            "p99_us": quantile(&sorted, 0.99),
+            "max_us": sorted.last().copied().unwrap_or(0),
+            "mean_us": mean
+        })
+    }
+}
+
+fn quantile(sorted: &[u128], q: f64) -> u128 {
+    if sorted.is_empty() {
+        return 0;
+    }
+    let index = ((sorted.len() as f64 * q).ceil() as usize)
+        .saturating_sub(1)
+        .min(sorted.len() - 1);
+    sorted[index]
+}
+
+fn is_synthetic_marker(entry: &fs::DirEntry) -> bool {
+    entry.file_name().as_os_str() == std::ffi::OsStr::new(SYNTH_MARKER)
+}
+
+pub fn benchmark_dir(path: &Path, rounds: usize) -> Result<Value> {
+    if !(1..=20).contains(&rounds) {
+        bail!("rounds must be between 1 and 20");
+    }
+    if !path.is_dir() {
+        bail!("{} is not a directory", path.display());
+    }
+    let has_synthetic_marker = path.join(SYNTH_MARKER).is_file();
+
+    let mut enumerate_samples = Vec::with_capacity(rounds);
+    let mut file_type_samples = Vec::with_capacity(rounds);
+    let mut metadata_samples = Vec::with_capacity(rounds);
+    let mut entry_count = 0usize;
+    let mut file_count = 0usize;
+    let mut directory_count = 0usize;
+
+    for _ in 0..rounds {
+        let started = Instant::now();
+        let mut count = 0usize;
+        for entry in
+            fs::read_dir(path).with_context(|| format!("cannot enumerate {}", path.display()))?
+        {
+            let entry = entry?;
+            if has_synthetic_marker && is_synthetic_marker(&entry) {
+                continue;
+            }
+            count += 1;
+        }
+        enumerate_samples.push(started.elapsed().as_micros());
+        entry_count = count;
+
+        let started = Instant::now();
+        let mut files = 0usize;
+        let mut directories = 0usize;
+        for entry in fs::read_dir(path)? {
+            let entry = entry?;
+            if has_synthetic_marker && is_synthetic_marker(&entry) {
+                continue;
+            }
+            let kind = entry.file_type()?;
+            if kind.is_file() {
+                files += 1;
+            } else if kind.is_dir() {
+                directories += 1;
+            }
+        }
+        file_type_samples.push(started.elapsed().as_micros());
+        file_count = files;
+        directory_count = directories;
+
+        let started = Instant::now();
+        let mut metadata_files = 0usize;
+        for entry in fs::read_dir(path)? {
+            let entry = entry?;
+            if has_synthetic_marker && is_synthetic_marker(&entry) {
+                continue;
+            }
+            if entry.metadata()?.is_file() {
+                metadata_files += 1;
+            }
+        }
+        metadata_samples.push(started.elapsed().as_micros());
+
+        if metadata_files != file_count {
+            bail!(
+                "directory changed during benchmark: file_type counted {file_count}, metadata counted {metadata_files}"
+            );
+        }
+    }
+
+    let label = path
+        .file_name()
+        .and_then(|name| name.to_str())
+        .unwrap_or("<directory>");
+
+    Ok(json!({
+        "path_label": label,
+        "path_redacted": true,
+        "platform": std::env::consts::OS,
+        "architecture": std::env::consts::ARCH,
+        "recursive": false,
+        "entry_count": entry_count,
+        "file_count": file_count,
+        "directory_count": directory_count,
+        "rounds": rounds,
+        "measurements": {
+            "read_dir_only": TimingStats::new(enumerate_samples).as_json(),
+            "read_dir_plus_file_type": TimingStats::new(file_type_samples).as_json(),
+            "read_dir_plus_metadata": TimingStats::new(metadata_samples).as_json()
+        },
+        "notes": [
+            "Scans only the immediate directory, matching ComfyUI's flat input-file dropdown behavior.",
+            "The target directory is read-only; no files are created, changed, or deleted.",
+            "Warm-cache and operating-system filesystem caches affect timings. Compare methods on the same machine and mount.",
+            "Absolute paths are intentionally omitted from the report.",
+            "The tool's own synthetic ownership marker is excluded from counts when present."
+        ]
+    }))
+}
+
+pub fn create_synthetic_dir(
+    path: &Path,
+    files: usize,
+    directories: usize,
+    bytes_per_file: usize,
+) -> Result<Value> {
+    if !(1..=200_000).contains(&files) {
+        bail!("files must be between 1 and 200000");
+    }
+    if directories > 10_000 {
+        bail!("directories must be between 0 and 10000");
+    }
+    if bytes_per_file > 4096 {
+        bail!("bytes_per_file must be between 0 and 4096");
+    }
+    if path.exists() {
+        bail!(
+            "refusing to overwrite existing path {}; choose a new empty directory",
+            path.display()
+        );
+    }
+    let parent = path
+        .parent()
+        .filter(|parent| !parent.as_os_str().is_empty());
+    let parent = parent.unwrap_or_else(|| Path::new("."));
+    if !parent.is_dir() {
+        bail!("parent directory {} does not exist", parent.display());
+    }
+
+    fs::create_dir(path).with_context(|| format!("could not create {}", path.display()))?;
+    let marker_path = path.join(SYNTH_MARKER);
+    fs::write(&marker_path, SYNTH_MARKER_CONTENT)
+        .context("could not write synthetic ownership marker")?;
+
+    let mut bucket_paths = Vec::with_capacity(directories);
+    for index in 0..directories {
+        let bucket = path.join(format!("bucket_{index:05}"));
+        fs::create_dir(&bucket)?;
+        bucket_paths.push(bucket);
+    }
+
+    let payload = vec![b'X'; bytes_per_file];
+    for index in 0..files {
+        let parent = if directories == 0 {
+            path
+        } else {
+            &bucket_paths[index % directories]
+        };
+        let file_path = parent.join(format!("synthetic_{index:06}.png"));
+        let mut file = fs::File::create(file_path)?;
+        if !payload.is_empty() {
+            file.write_all(&payload)?;
+        }
+    }
+
+    Ok(json!({
+        "path_label": path.file_name().and_then(|name| name.to_str()).unwrap_or("<synthetic>"),
+        "path_redacted": true,
+        "files_created": files,
+        "directories_created": directories,
+        "bytes_per_file": bytes_per_file,
+        "marker_file": SYNTH_MARKER,
+        "notes": [
+            "Created only inside a new directory; existing paths are never overwritten.",
+            "Files are synthetic placeholders and are not valid image assets.",
+            "Use bench-dir against this directory to benchmark filesystem metadata operations.",
+            "Use clean-synth --confirm to remove this directory after checking its marker."
+        ]
+    }))
+}
+
+pub fn clean_synthetic_dir(path: &Path, confirmed: bool) -> Result<()> {
+    if !confirmed {
+        bail!("deletion requires the explicit --confirm flag");
+    }
+    let metadata = fs::symlink_metadata(path)
+        .with_context(|| format!("could not inspect {}", path.display()))?;
+    if !metadata.is_dir() || metadata.file_type().is_symlink() {
+        bail!("refusing to remove a path that is not a real directory");
+    }
+    let canonical = path.canonicalize()?;
+    if canonical.parent().is_none() {
+        bail!("refusing to remove a filesystem root");
+    }
+    let marker = fs::read_to_string(canonical.join(SYNTH_MARKER))
+        .context("synthetic ownership marker is missing; refusing to delete")?;
+    if marker != SYNTH_MARKER_CONTENT {
+        bail!("synthetic ownership marker does not match; refusing to delete");
+    }
+    fs::remove_dir_all(&canonical)
+        .with_context(|| format!("could not remove {}", canonical.display()))?;
+    Ok(())
+}
+
+fn html_escape(value: &str) -> String {
+    value
+        .replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
+        .replace('"', "&quot;")
+        .replace('\'', "&#39;")
+}
+
+fn format_bytes(value: u64) -> String {
+    const UNITS: [&str; 4] = ["B", "KiB", "MiB", "GiB"];
+    let mut size = value as f64;
+    let mut unit = 0usize;
+    while size >= 1024.0 && unit < UNITS.len() - 1 {
+        size /= 1024.0;
+        unit += 1;
+    }
+    format!("{size:.2} {}", UNITS[unit])
+}
+
+pub fn render_html_report(envelope: &Value) -> String {
+    let command = envelope["command"].as_str().unwrap_or("report");
+    let version = envelope["version"].as_str().unwrap_or("unknown");
+    let result = &envelope["result"];
+    let analysis = result.get("analysis").unwrap_or(result);
+    let mut html = String::new();
+
+    html.push_str("<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\">");
+    html.push_str("<meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">");
+    html.push_str("<title>ComfyUI Catalog Doctor report</title><style>");
+    html.push_str("body{font:15px/1.55 system-ui,sans-serif;max-width:1100px;margin:36px auto;padding:0 20px;color:#20242a;background:#f7f8fa}h1,h2{line-height:1.2}h1{font-size:28px}.muted{color:#68717d}.cards{display:flex;flex-wrap:wrap;gap:12px;margin:20px 0}.card{background:white;border:1px solid #dfe3e8;border-radius:10px;padding:14px 18px;min-width:150px}.value{font-size:24px;font-weight:700}table{border-collapse:collapse;width:100%;background:white;margin:12px 0 24px}th,td{padding:9px 11px;border-bottom:1px solid #e5e8ec;text-align:left;overflow-wrap:anywhere}th{background:#eef1f4}pre{white-space:pre-wrap;overflow-wrap:anywhere;background:#fff;border:1px solid #dfe3e8;border-radius:8px;padding:16px;font-size:12px}section{margin-top:28px}footer{margin-top:36px;color:#68717d;font-size:13px}");
+    html.push_str("</style></head><body>");
+    html.push_str("<h1>ComfyUI Catalog Doctor</h1>");
+    html.push_str(&format!(
+        "<p class=\"muted\">Command: {} · Version: {}</p>",
+        html_escape(command),
+        html_escape(version)
+    ));
+
+    let node_count = analysis["node_count"].as_u64();
+    let choice_count = analysis["total_input_choice_count"].as_u64();
+    let input_bytes = analysis["input_bytes"]
+        .as_u64()
+        .or_else(|| result["response_bytes"].as_u64());
+    if node_count.is_some() || choice_count.is_some() || input_bytes.is_some() {
+        html.push_str("<div class=\"cards\">");
+        if let Some(value) = node_count {
+            html.push_str(&format!(
+                "<div class=\"card\"><div class=\"value\">{value}</div><div>Node definitions</div></div>"
+            ));
+        }
+        if let Some(value) = choice_count {
+            html.push_str(&format!(
+                "<div class=\"card\"><div class=\"value\">{value}</div><div>Input choices</div></div>"
+            ));
+        }
+        if let Some(value) = input_bytes {
+            html.push_str(&format!(
+                "<div class=\"card\"><div class=\"value\">{}</div><div>JSON payload</div></div>",
+                format_bytes(value)
+            ));
+        }
+        html.push_str("</div>");
+    }
+
+    if let Some(nodes) = analysis["largest_nodes"].as_array() {
+        html.push_str("<section><h2>Largest node definitions</h2><table><thead><tr><th>Node</th><th>Serialized size</th><th>Choice count</th></tr></thead><tbody>");
+        for node in nodes {
+            let name = node["node"].as_str().unwrap_or("unknown");
+            let bytes = node["serialized_bytes"].as_u64().unwrap_or(0);
+            let choices = node["input_choice_count"].as_u64().unwrap_or(0);
+            html.push_str(&format!(
+                "<tr><td>{}</td><td>{}</td><td>{choices}</td></tr>",
+                html_escape(name),
+                format_bytes(bytes)
+            ));
+        }
+        html.push_str("</tbody></table></section>");
+    }
+
+    if let Some(choices) = analysis["largest_input_choice_lists"].as_array() {
+        html.push_str("<section><h2>Largest input-choice lists</h2><table><thead><tr><th>Node</th><th>Input</th><th>Choices</th><th>Serialized size</th></tr></thead><tbody>");
+        for row in choices {
+            let node = row["node"].as_str().unwrap_or("unknown");
+            let input = row["input"].as_str().unwrap_or("unknown");
+            let count = row["choice_count"].as_u64().unwrap_or(0);
+            let bytes = row["serialized_bytes"].as_u64().unwrap_or(0);
+            html.push_str(&format!(
+                "<tr><td>{}</td><td>{}</td><td>{count}</td><td>{}</td></tr>",
+                html_escape(node),
+                html_escape(input),
+                format_bytes(bytes)
+            ));
+        }
+        html.push_str("</tbody></table></section>");
+    }
+
+    if let Some(measurements) = result["measurements"].as_object() {
+        html.push_str("<section><h2>Directory benchmark</h2><table><thead><tr><th>Method</th><th>Median</th><th>p95</th><th>p99</th><th>Rounds</th></tr></thead><tbody>");
+        for (name, stats) in measurements {
+            html.push_str(&format!(
+                "<tr><td>{}</td><td>{} µs</td><td>{} µs</td><td>{} µs</td><td>{}</td></tr>",
+                html_escape(name),
+                stats["median_us"].as_u64().unwrap_or(0),
+                stats["p95_us"].as_u64().unwrap_or(0),
+                stats["p99_us"].as_u64().unwrap_or(0),
+                stats["rounds"].as_u64().unwrap_or(0)
+            ));
+        }
+        html.push_str("</tbody></table></section>");
+    }
+
+    let raw_json = serde_json::to_string_pretty(envelope).unwrap_or_else(|_| "{}".to_owned());
+    html.push_str("<section><h2>Raw JSON report</h2><details><summary>Show machine-readable report</summary><pre>");
+    html.push_str(&html_escape(&raw_json));
+    html.push_str("</pre></details></section>");
+    html.push_str("<footer>Generated locally by ComfyUI Catalog Doctor. No report data is uploaded automatically.</footer>");
+    html.push_str("</body></html>");
+    html
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::net::TcpListener;
+    use std::thread;
+
+    #[test]
+    fn analyzes_node_sizes_and_choice_counts() {
+        let input = br#"{
+            "LoadImage": {
+                "input": {
+                    "required": {
+                        "image": [["a.png", "b.png", "c.png"], {"image_upload": true}]
+                    }
+                }
+            },
+            "EmptyNode": {"input": {"required": {"width": ["INT", {"default": 512}]}}
+            }
+        }"#;
+
+        let report = analyze_object_info(input, 10).expect("analysis should work");
+        assert_eq!(report["node_count"], 2);
+        assert_eq!(report["total_input_choice_count"], 3);
+        assert_eq!(report["largest_input_choice_lists"][0]["choice_count"], 3);
+    }
+
+    #[test]
+    fn detects_metadata_options_for_dynamic_combo_inputs() {
+        let input = br#"{
+            "DynamicNode": {
+                "input": {
+                    "required": {
+                        "model": ["COMFY_DYNAMICCOMBO_V3", {
+                            "options": [{"key": "A"}, {"key": "B"}, {"key": "C"}]
+                        }]
+                    }
+                }
+            }
+        }"#;
+        let report = analyze_object_info(input, 10).expect("analysis should work");
+        assert_eq!(report["total_input_choice_count"], 3);
+    }
+
+    #[test]
+    fn supports_utf16le_and_utf16be_bom() {
+        let utf8 = br#"{"Node": {"input": {"required": {}}}}"#;
+        let text = std::str::from_utf8(utf8).unwrap();
+        let mut le = vec![0xFF, 0xFE];
+        for unit in text.encode_utf16() {
+            le.extend_from_slice(&unit.to_le_bytes());
+        }
+        let mut be = vec![0xFE, 0xFF];
+        for unit in text.encode_utf16() {
+            be.extend_from_slice(&unit.to_be_bytes());
+        }
+        assert_eq!(analyze_object_info(&le, 10).unwrap()["node_count"], 1);
+        assert_eq!(analyze_object_info(&be, 10).unwrap()["node_count"], 1);
+    }
+
+    #[test]
+    fn rejects_non_object_json() {
+        let error = analyze_object_info(br#"["not", "an", "object"]"#, 10)
+            .expect_err("array should be rejected");
+        assert!(error.to_string().contains("JSON object"));
+    }
+
+    #[test]
+    fn benchmarks_a_temporary_directory_without_mutating_it() {
+        let unique = format!("ccd-test-{}", now_unix_seconds());
+        let root = std::env::temp_dir().join(unique);
+        fs::create_dir(&root).expect("create test directory");
+        let mut file = fs::File::create(root.join("one.png")).expect("create file");
+        file.write_all(b"fixture").expect("write fixture");
+        fs::create_dir(root.join("nested")).expect("create nested directory");
+
+        let report = benchmark_dir(&root, 2).expect("benchmark should work");
+        assert_eq!(report["entry_count"], 2);
+        assert_eq!(report["file_count"], 1);
+        assert_eq!(report["directory_count"], 1);
+        assert_eq!(report["measurements"]["read_dir_only"]["rounds"], 2);
+        assert_eq!(report["path_redacted"], true);
+        assert!(root.join("one.png").exists());
+
+        fs::remove_dir_all(&root).expect("remove test directory");
+    }
+
+    #[test]
+    fn rejects_invalid_round_counts() {
+        let root = std::env::temp_dir();
+        assert!(benchmark_dir(&root, 0).is_err());
+        assert!(benchmark_dir(&root, 21).is_err());
+    }
+
+    #[test]
+    fn rejects_invalid_utf16_with_odd_byte_count() {
+        let error = decode_json_text(&[0xFF, 0xFE, 0x7B]).expect_err("odd byte count");
+        assert!(error.to_string().contains("incomplete trailing code unit"));
+    }
+
+    #[test]
+    fn redacts_endpoint_host_and_path() {
+        assert_eq!(
+            redact_endpoint("http://192.0.2.1:8188/object_info?secret=1"),
+            "http://<host>/<path-redacted>"
+        );
+    }
+
+    #[test]
+    fn probes_a_local_http_endpoint_and_redacts_its_address() {
+        use std::io::{Read as _, Write as _};
+
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind local test server");
+        let address = listener.local_addr().unwrap();
+        let body = r#"{"TestNode":{"input":{"required":{"mode":[["one","two"]]}}}}"#;
+        let response = format!(
+            "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+            body.len(),
+            body
+        );
+        let server = thread::spawn(move || {
+            let (mut stream, _) = listener.accept().expect("accept client");
+            let mut request = [0u8; 2048];
+            let _ = stream.read(&mut request).expect("read request");
+            stream
+                .write_all(response.as_bytes())
+                .expect("write response");
+        });
+
+        let url = format!("http://{address}/object_info?token=do-not-leak");
+        let report = probe_object_info(&url, 5, 10).expect("probe should work");
+        server.join().expect("server thread should finish");
+        assert_eq!(report["http_status"], 200);
+        assert!(report["request_elapsed_ms"].is_number());
+        assert!(report["analysis_elapsed_ms"].is_number());
+        assert!(report["total_elapsed_ms"].is_number());
+        assert_eq!(report["analysis"]["node_count"], 1);
+        assert_eq!(report["analysis"]["total_input_choice_count"], 2);
+        assert_eq!(report["endpoint"], "http://<host>/<path-redacted>");
+    }
+
+    #[test]
+    fn creates_synthetic_files_only_in_a_new_directory_and_cleans_with_marker() {
+        let unique = format!("ccd-synth-test-{}", now_unix_seconds());
+        let root = std::env::temp_dir().join(unique);
+        fs::create_dir(&root).expect("create parent");
+        let target = root.join("synthetic");
+
+        let report = create_synthetic_dir(&target, 12, 0, 4).expect("create synthetic tree");
+        assert_eq!(report["files_created"], 12);
+        assert_eq!(report["directories_created"], 0);
+        assert!(target.join(SYNTH_MARKER).exists());
+
+        let benchmark = benchmark_dir(&target, 1).expect("benchmark root directory");
+        assert_eq!(benchmark["file_count"], 12);
+        assert_eq!(benchmark["entry_count"], 12);
+
+        assert!(clean_synthetic_dir(&target, false).is_err());
+        clean_synthetic_dir(&target, true).expect("clean marked synthetic directory");
+        assert!(!target.exists());
+        fs::remove_dir_all(root).expect("remove test parent");
+    }
+
+    #[test]
+    fn refuses_to_overwrite_or_clean_unmarked_directories() {
+        let unique = format!("ccd-synth-guard-{}", now_unix_seconds());
+        let root = std::env::temp_dir().join(unique);
+        fs::create_dir(&root).expect("create user directory");
+        assert!(create_synthetic_dir(&root, 1, 0, 0).is_err());
+        assert!(clean_synthetic_dir(&root, true).is_err());
+        assert!(root.exists());
+        fs::remove_dir_all(root).expect("remove test directory");
+    }
+
+    #[test]
+    fn renders_a_self_contained_html_report() {
+        let report = json!({
+            "tool": "ComfyUI Catalog Doctor",
+            "version": "0.3.0",
+            "command": "analyze",
+            "result": {
+                "node_count": 1,
+                "input_bytes": 1024,
+                "total_input_choice_count": 2,
+                "largest_nodes": [{"node": "<unsafe>", "serialized_bytes": 100, "input_choice_count": 2}],
+                "largest_input_choice_lists": []
+            }
+        });
+        let html = render_html_report(&report);
+        assert!(html.contains("<!doctype html>"));
+        assert!(html.contains("&lt;unsafe&gt;"));
+        assert!(!html.contains("<unsafe>"));
+    }
+}

@@ -1,0 +1,30 @@
+# Changelog
+
+All notable changes to this project are documented here.
+
+## [0.3.1] - 2026-12-08
+
+- Corrected the synthetic benchmark default to create a flat input directory, matching ComfyUI's input dropdown enumeration.
+- Excluded the tool's own synthetic ownership marker from benchmark counts.
+- Added a guarded synthetic cleanup test and validated 5,408, 50,000, and 200,000 flat files on Windows.
+- Split live probe timing into request/body-read time and local analysis time.
+
+## [0.3.0] - 2026-12-08
+
+- Added self-contained HTML reports.
+- Added safe synthetic directory generation and marker-guarded cleanup.
+- Added local HTTP probe, HTML escaping, and synthetic-directory unit tests.
+
+## [0.2.0] - 2026-12-08
+
+- Added UTF-16LE and UTF-16BE BOM support after testing a real ComfyUI catalog snapshot.
+- Added metadata options parsing for dynamic COMBO inputs.
+- Added endpoint host/path redaction.
+- Added HTTP probing and a 256 MiB response safety limit.
+
+## [0.1.0] - 2026-12-08
+
+- Initial Rust CLI.
+- Added offline /object_info analysis.
+- Added flat directory enumeration, file-type, and metadata benchmarks.
+- Added JSON reports and basic unit tests.

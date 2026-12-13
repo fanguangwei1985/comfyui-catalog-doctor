@@ -1,0 +1,31 @@
+{
+  "LoadImage": {
+    "input": {
+      "required": {
+        "image": [
+          ["input-a.png", "input-b.png", "input-c.png"],
+          {"image_upload": true}
+        ]
+      }
+    },
+    "output": ["IMAGE", "MASK"],
+    "category": "image"
+  },
+  "ExampleDynamicCombo": {
+    "input": {
+      "required": {
+        "model": [
+          "COMFY_DYNAMICCOMBO_V3",
+          {
+            "options": [
+              {"key": "Model A"},
+              {"key": "Model B"}
+            ]
+          }
+        ]
+      }
+    },
+    "output": ["MODEL"],
+    "category": "example"
+  }
+}

@@ -1,2 +1,107 @@
-# comfyui-catalog-doctor
-Local-first Rust CLI for diagnosing ComfyUI catalog and input-directory performance
+# ComfyUI Catalog Doctor
+
+A local-first Rust CLI for diagnosing ComfyUI catalog size and input-directory filesystem costs.
+
+**Status:** experimental prototype, v0.3.1. Not affiliated with or endorsed by Comfy-Org, OpenAI, or any ComfyUI extension author.
+
+## Why this exists
+
+ComfyUI users have reported slow `/object_info` responses and input-directory enumeration costs when directories contain thousands of files. This tool helps separate two questions:
+
+1. Is the node catalog itself large, and which node definitions or input-choice lists dominate it?
+2. How expensive is listing a ComfyUI input directory on this machine or mounted filesystem?
+
+The tool is read-only when inspecting existing files and does not install, patch, or modify ComfyUI.
+
+## Features
+
+- Analyze saved `/object_info` JSON (UTF-8, UTF-8 BOM, UTF-16LE BOM, UTF-16BE BOM).
+- Probe a live HTTP or HTTPS `/object_info` endpoint.
+- Rank the largest node definitions and input-choice arrays.
+- Benchmark flat directory enumeration, `DirEntry::file_type`, and per-entry metadata calls.
+- Generate flat synthetic `.png` placeholder files for repeatable tests.
+- Export machine-readable JSON and self-contained HTML reports.
+- Redact absolute paths and endpoint hosts in generated reports.
+- Require a matching ownership marker and `--confirm` before deleting synthetic test directories.
+
+## Build
+
+Requires a current stable Rust toolchain.
+
+```powershell
+cargo fmt --all -- --check
+cargo test --all-targets
+cargo clippy --all-targets -- -D warnings
+cargo build --release
+```
+
+The executable is written to `target/release/comfyui-catalog-doctor.exe` on Windows and `target/release/comfyui-catalog-doctor` on Linux/macOS.
+
+## Usage
+
+### Analyze a saved ComfyUI catalog
+
+```powershell
+comfyui-catalog-doctor analyze --input "C:\ComfyUI\object_info.json" --top 20 --output catalog-report.json --html catalog-report.html
+```
+
+### Probe a live ComfyUI instance
+
+```powershell
+comfyui-catalog-doctor probe --url "http://127.0.0.1:8188/object_info" --timeout 30 --output live-probe.json --html live-probe.html
+```
+
+The probe reports request/body-read time separately from local JSON analysis time. The URL host and path are redacted in the report. The endpoint is not contacted unless this command is explicitly run.
+
+### Benchmark an existing input directory (read-only)
+
+```powershell
+comfyui-catalog-doctor bench-dir --path "C:\ComfyUI\input" --rounds 5 --output input-benchmark.json --html input-benchmark.html
+```
+
+This benchmark scans only the immediate directory, matching the flat file-listing behavior relevant to ComfyUI input dropdowns. It does not recurse into subdirectories and does not modify the directory.
+
+### Create a synthetic flat directory
+
+```powershell
+comfyui-catalog-doctor synth --path ".\comfyui-input-5408" --files 5408 --dirs 0
+```
+
+Then benchmark and clean it:
+
+```powershell
+comfyui-catalog-doctor bench-dir --path ".\comfyui-input-5408" --rounds 5
+comfyui-catalog-doctor clean-synth --path ".\comfyui-input-5408" --confirm
+```
+
+The synthetic files are zero-byte placeholders named `.png`; they are not valid images and must not be used in workflows. The `synth` command refuses to overwrite an existing path. The cleanup command refuses to delete a directory without the exact tool ownership marker and explicit `--confirm`.
+
+## Report privacy
+
+- Existing directory scans are read-only.
+- JSON and HTML reports omit absolute directory paths.
+- Probe reports redact endpoint host and path.
+- No report is uploaded automatically.
+- Reports can still contain node names and choice counts from the supplied ComfyUI catalog. Review a report before sharing it publicly.
+- The probe refuses response bodies larger than 256 MiB.
+
+## Current limitations
+
+- Directory benchmarks are flat, not recursive.
+- Results are affected by warm/cold filesystem caches, storage type, mount options, antivirus scanning, and concurrent I/O.
+- The current benchmark compares enumeration and metadata APIs; it does not claim that one API is universally faster.
+- No SMB/NFS/NAS performance claim is made until those mounts are tested directly.
+- Live probing currently expects an endpoint that can be accessed without an additional authentication header.
+- Catalog size estimates are based on serialized JSON node definitions and recognized choice arrays; they are diagnostic estimates, not frontend memory measurements.
+
+## Initial Windows test notes
+
+See [docs/TEST_RESULTS.md](docs/TEST_RESULTS.md) for the actual Windows build, test, and synthetic benchmark results. The 5,408-file, 50,000-file, and 200,000-file tests were run on a local Windows volume with warm-cache repetitions. They are not NAS results.
+
+## Development history
+
+See [CHANGELOG.md](CHANGELOG.md). The prototype has gone through v0.1.0, v0.2.0, v0.3.0, and v0.3.1 iterations before being considered for public release.
+
+## License
+
+MIT. See [LICENSE](LICENSE).

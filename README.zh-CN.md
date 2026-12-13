@@ -1,0 +1,107 @@
+# ComfyUI Catalog Doctor
+
+一个本地优先的 Rust CLI，用于诊断 ComfyUI 节点目录体积和输入目录文件系统性能。
+
+**状态：** 实验性原型，v0.3.1。与 Comfy-Org、OpenAI 或任何 ComfyUI 插件作者均无隶属或背书关系。
+
+## 为什么做它
+
+社区用户报告过：当输入目录包含数千个文件时，ComfyUI 的 `/object_info` 响应和输入文件枚举可能明显变慢。本工具尝试把两个问题拆开：
+
+1. 节点目录本身是否过大，哪些节点定义或输入选项列表占用了最多 JSON 空间？
+2. 当前机器或挂载文件系统读取 ComfyUI 输入目录需要多少时间？
+
+检查现有目录时只读，不安装、不修改、不修补 ComfyUI。
+
+## 功能
+
+- 分析保存的 `/object_info` JSON，支持 UTF-8、UTF-8 BOM、UTF-16LE BOM、UTF-16BE BOM。
+- 探测正在运行的 HTTP/HTTPS ComfyUI `/object_info` 接口。
+- 排序展示最大的节点定义和输入选项列表。
+- 对比目录枚举、`DirEntry::file_type` 和逐文件 Metadata 调用耗时。
+- 生成可重复使用的扁平合成 `.png` 占位文件目录。
+- 输出 JSON 和独立 HTML 报告。
+- 报告默认隐藏绝对路径和接口主机地址。
+- 删除合成测试目录必须同时通过所有权标记校验并显式指定 `--confirm`。
+
+## 编译
+
+需要当前稳定版 Rust 工具链。
+
+```powershell
+cargo fmt --all -- --check
+cargo test --all-targets
+cargo clippy --all-targets -- -D warnings
+cargo build --release
+```
+
+Windows 可执行文件位于 `target/release/comfyui-catalog-doctor.exe`。
+
+## 使用方法
+
+### 分析保存的 ComfyUI 节点目录
+
+```powershell
+comfyui-catalog-doctor analyze --input "C:\ComfyUI\object_info.json" --top 20 --output catalog-report.json --html catalog-report.html
+```
+
+### 探测正在运行的 ComfyUI
+
+```powershell
+comfyui-catalog-doctor probe --url "http://127.0.0.1:8188/object_info" --timeout 30 --output live-probe.json --html live-probe.html
+```
+
+请求/读取响应耗时与本地 JSON 分析耗时分别统计。报告会隐藏 URL 主机和路径。只有显式执行该命令才会访问接口。
+
+### 只读测试现有输入目录
+
+```powershell
+comfyui-catalog-doctor bench-dir --path "C:\ComfyUI\input" --rounds 5 --output input-benchmark.json --html input-benchmark.html
+```
+
+只扫描目录第一层，不递归，贴近 ComfyUI 输入下拉列表的扁平枚举行为。不会创建、修改或删除目录中的文件。
+
+### 生成扁平合成目录
+
+```powershell
+comfyui-catalog-doctor synth --path ".\comfyui-input-5408" --files 5408 --dirs 0
+```
+
+然后执行测试和清理：
+
+```powershell
+comfyui-catalog-doctor bench-dir --path ".\comfyui-input-5408" --rounds 5
+comfyui-catalog-doctor clean-synth --path ".\comfyui-input-5408" --confirm
+```
+
+合成文件是零字节 `.png` 占位文件，不是真正的图片，不能放进工作流使用。`synth` 不会覆盖已有目录。清理命令必须找到本工具写入的精确所有权标记，并且必须提供 `--confirm`。
+
+## 报告隐私
+
+- 现有目录扫描只读。
+- JSON/HTML 报告不包含绝对目录路径。
+- 探测报告隐藏接口主机和路径。
+- 不会自动上传报告。
+- 报告仍可能包含所分析 ComfyUI 目录中的节点名称和选项数量，公开分享前应先检查。
+- 接口响应体超过 256 MiB 时会拒绝继续读取。
+
+## 当前限制
+
+- 目录基准测试目前只扫描第一层，不递归。
+- 测试结果受文件系统缓存、存储介质、挂载选项、杀毒软件和并发 I/O 影响。
+- 当前版本比较枚举和元数据 API，不宣称某一种 API 在所有环境都更快。
+- 尚未直接完成 SMB/NFS/NAS 性能测试，因此不对网络存储性能作结论。
+- 实时探测目前要求接口无需额外认证请求头即可访问。
+- 节点大小是按序列化 JSON 和可识别选项数组估算，不等于前端实际内存占用。
+
+## 首轮 Windows 测试
+
+实际编译、单元测试和合成文件测试记录见 [docs/TEST_RESULTS.md](docs/TEST_RESULTS.md)。5,408、50,000、200,000 文件测试均在 Windows 本地卷进行，采用暖缓存重复测试，不是 NAS 测试。
+
+## 版本历史
+
+见 [CHANGELOG.md](CHANGELOG.md)。原型已经经过 v0.1.0、v0.2.0、v0.3.0、v0.3.1 多轮迭代。
+
+## 许可证
+
+MIT，见 [LICENSE](LICENSE)。
