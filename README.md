@@ -2,7 +2,7 @@
 
 A local-first Rust CLI for diagnosing ComfyUI catalog size and input-directory filesystem costs.
 
-**Status:** experimental prototype, v0.4.0. Not affiliated with or endorsed by Comfy-Org, OpenAI, or any ComfyUI extension author.
+**Status:** experimental prototype, v0.5.0. Not affiliated with or endorsed by Comfy-Org, OpenAI, or any ComfyUI extension author.
 
 ## Why this exists
 
@@ -38,6 +38,14 @@ cargo build --release
 The executable is written to `target/release/comfyui-catalog-doctor.exe` on Windows and `target/release/comfyui-catalog-doctor` on Linux/macOS.
 
 ## Usage
+
+### Check a workflow against the target server
+
+```sh
+comfyui-catalog-doctor check-workflow --catalog object_info.json --workflow workflow.json --html coverage.html
+```
+
+Supports exported UI workflows and API prompts. Lists node-type names not present in the saved server catalog and their counts, without copying widget or prompt values. UI-only nodes and subgraph wrappers may legitimately be absent; nested subgraphs are not expanded. This is a coverage check, not execution validation or a plugin installer.
 
 ### Compare catalogs before and after a plugin update
 

@@ -2,6 +2,13 @@
 
 All notable changes to this project are documented here.
 
+## [0.5.0] - 2026-12-14
+
+- Audit node-type coverage for exported UI workflows and API prompts, including wrapped API requests.
+- Group unlisted types by instance count and generate an HTML coverage table.
+- Preserve workflow privacy by excluding prompts, widget values, paths and IDs from reports.
+- Add example prompt and tests for both formats, invalid records and privacy.
+
 ## [0.4.0] - 2026-12-14
 
 - Compare complete catalog snapshots for additions, removals, modifications and size/choice changes.

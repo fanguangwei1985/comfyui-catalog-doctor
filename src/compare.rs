@@ -4,7 +4,7 @@ use anyhow::{Context, Result, bail};
 use serde_json::{Map, Value, json};
 use std::collections::BTreeSet;
 
-fn catalog(input: &[u8]) -> Result<Map<String, Value>> {
+pub(crate) fn catalog(input: &[u8]) -> Result<Map<String, Value>> {
     if input.len() as u64 > MAX_OBJECT_INFO_BYTES {
         bail!("catalog exceeds the 256 MiB safety limit");
     }

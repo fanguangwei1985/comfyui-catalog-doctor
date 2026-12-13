@@ -1,7 +1,7 @@
 use anyhow::{Context, Result};
 use clap::{Parser, Subcommand};
 use comfyui_catalog_doctor::{
-    analyze_object_info, benchmark_dir, clean_synthetic_dir, compare_catalogs,
+    analyze_object_info, audit_workflow, benchmark_dir, clean_synthetic_dir, compare_catalogs,
     create_synthetic_dir, now_unix_seconds, probe_object_info, render_html_report,
 };
 use serde_json::json;
@@ -46,6 +46,17 @@ enum Commands {
         after: PathBuf,
         #[arg(long, default_value_t = 100)]
         top: usize,
+        #[arg(long)]
+        output: Option<PathBuf>,
+        #[arg(long)]
+        html: Option<PathBuf>,
+    },
+    /// Check workflow node types against a saved server catalog.
+    CheckWorkflow {
+        #[arg(long)]
+        catalog: PathBuf,
+        #[arg(long)]
+        workflow: PathBuf,
         #[arg(long)]
         output: Option<PathBuf>,
         #[arg(long)]
@@ -148,6 +159,15 @@ fn main() -> Result<()> {
         } => {
             let result = compare_catalogs(&read_snapshot(&before)?, &read_snapshot(&after)?, top)?;
             ("compare", result, output, html)
+        }
+        Commands::CheckWorkflow {
+            catalog,
+            workflow,
+            output,
+            html,
+        } => {
+            let result = audit_workflow(&read_snapshot(&catalog)?, &read_snapshot(&workflow)?)?;
+            ("check-workflow", result, output, html)
         }
         Commands::Probe {
             url,

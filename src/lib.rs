@@ -1,5 +1,7 @@
 mod compare;
 pub use compare::compare_catalogs;
+mod workflow;
+pub use workflow::audit_workflow;
 
 use anyhow::{Context, Result, bail};
 use serde_json::{Value, json};
@@ -587,6 +589,20 @@ pub fn render_html_report(envelope: &Value) -> String {
                 html_escape(row["status"].as_str().unwrap_or("")),
                 row["delta_bytes"].as_i64().unwrap_or(0),
                 row["delta_choices"].as_i64().unwrap_or(0)
+            ));
+        }
+        html.push_str("</tbody></table></section>");
+    }
+
+    if let Some(unlisted) = result["unlisted_types"].as_array() {
+        html.push_str(&format!("<section><h2>Workflow node-type coverage</h2><p>Listed instances: {} · Unlisted instances: {}</p><p>Unlisted UI-only nodes may be valid. This is not an execution validation.</p><table><thead><tr><th>Type absent from catalog</th><th>Instances</th></tr></thead><tbody>",
+            result["listed_instances"].as_u64().unwrap_or(0),
+            result["unlisted_instances"].as_u64().unwrap_or(0)));
+        for row in unlisted {
+            html.push_str(&format!(
+                "<tr><td>{}</td><td>{}</td></tr>",
+                html_escape(row["node_type"].as_str().unwrap_or("")),
+                row["instances"].as_u64().unwrap_or(0)
             ));
         }
         html.push_str("</tbody></table></section>");
