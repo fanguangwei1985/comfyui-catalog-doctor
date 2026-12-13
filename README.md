@@ -2,7 +2,7 @@
 
 A local-first Rust CLI for diagnosing ComfyUI catalog size and input-directory filesystem costs.
 
-**Status:** experimental prototype, v0.3.1. Not affiliated with or endorsed by Comfy-Org, OpenAI, or any ComfyUI extension author.
+**Status:** experimental prototype, v0.4.0. Not affiliated with or endorsed by Comfy-Org, OpenAI, or any ComfyUI extension author.
 
 ## Why this exists
 
@@ -38,6 +38,15 @@ cargo build --release
 The executable is written to `target/release/comfyui-catalog-doctor.exe` on Windows and `target/release/comfyui-catalog-doctor` on Linux/macOS.
 
 ## Usage
+
+### Compare catalogs before and after a plugin update
+
+```sh
+comfyui-catalog-doctor compare --before old.json --after new.json --top 100 --html changes.html
+```
+
+Reports added, removed, modified and unchanged node definitions, including equal-size edits, with byte and choice deltas. The totals cover all nodes; the row limit only affects the details. No raw option values or input paths are included. Node names can still be sensitive.
+
 
 ### Analyze a saved ComfyUI catalog
 

@@ -1,3 +1,6 @@
+mod compare;
+pub use compare::compare_catalogs;
+
 use anyhow::{Context, Result, bail};
 use serde_json::{Value, json};
 use std::fs;
@@ -23,7 +26,9 @@ fn decode_json_text(input: &[u8]) -> Result<String> {
             bail!("UTF-16LE input has an incomplete trailing code unit");
         }
         let units: Vec<u16> = body
-            .chunks_exact(2)
+            .as_chunks::<2>()
+            .0
+            .iter()
             .map(|pair| u16::from_le_bytes([pair[0], pair[1]]))
             .collect();
         return String::from_utf16(&units).context("invalid UTF-16LE JSON text");
@@ -35,7 +40,9 @@ fn decode_json_text(input: &[u8]) -> Result<String> {
             bail!("UTF-16BE input has an incomplete trailing code unit");
         }
         let units: Vec<u16> = body
-            .chunks_exact(2)
+            .as_chunks::<2>()
+            .0
+            .iter()
             .map(|pair| u16::from_be_bytes([pair[0], pair[1]]))
             .collect();
         return String::from_utf16(&units).context("invalid UTF-16BE JSON text");
@@ -57,6 +64,9 @@ fn choice_array(specification: &Value) -> Option<&Vec<Value>> {
 }
 
 pub fn analyze_object_info(input: &[u8], top: usize) -> Result<Value> {
+    if input.len() as u64 > MAX_OBJECT_INFO_BYTES {
+        bail!("object_info exceeds the 256 MiB safety limit");
+    }
     let text = decode_json_text(input)?;
     let parsed: Value =
         serde_json::from_str(&text).context("input is not valid object_info JSON")?;
@@ -549,6 +559,34 @@ pub fn render_html_report(envelope: &Value) -> String {
                 stats["p95_us"].as_u64().unwrap_or(0),
                 stats["p99_us"].as_u64().unwrap_or(0),
                 stats["rounds"].as_u64().unwrap_or(0)
+            ));
+        }
+        html.push_str("</tbody></table></section>");
+    }
+
+    if let Some(changes) = result["changed_nodes"].as_array() {
+        html.push_str("<section><h2>Catalog changes</h2><p>");
+        for key in [
+            "added",
+            "removed",
+            "modified",
+            "unchanged",
+            "omitted_changed_nodes",
+        ] {
+            html.push_str(&format!(
+                "{}: {} &nbsp; ",
+                key,
+                result[key].as_u64().unwrap_or(0)
+            ));
+        }
+        html.push_str("</p><table><thead><tr><th>Node</th><th>Status</th><th>Byte delta</th><th>Choice delta</th></tr></thead><tbody>");
+        for row in changes {
+            html.push_str(&format!(
+                "<tr><td>{}</td><td>{}</td><td>{}</td><td>{}</td></tr>",
+                html_escape(row["node"].as_str().unwrap_or("")),
+                html_escape(row["status"].as_str().unwrap_or("")),
+                row["delta_bytes"].as_i64().unwrap_or(0),
+                row["delta_choices"].as_i64().unwrap_or(0)
             ));
         }
         html.push_str("</tbody></table></section>");

@@ -2,7 +2,7 @@
 
 一个本地优先的 Rust CLI，用于诊断 ComfyUI 节点目录体积和输入目录文件系统性能。
 
-**状态：** 实验性原型，v0.3.1。与 Comfy-Org、OpenAI 或任何 ComfyUI 插件作者均无隶属或背书关系。
+**状态：** 实验性原型，v0.4.0。与 Comfy-Org、OpenAI 或任何 ComfyUI 插件作者均无隶属或背书关系。
 
 ## 为什么做它
 
@@ -105,3 +105,11 @@ comfyui-catalog-doctor clean-synth --path ".\comfyui-input-5408" --confirm
 ## 许可证
 
 MIT，见 [LICENSE](LICENSE)。
+
+## 比较升级前后的节点目录（v0.4.0）
+
+```sh
+comfyui-catalog-doctor compare --before old.json --after new.json --top 100 --html changes.html
+```
+
+比较完整目录的新增、删除和修改，包括大小未变化的内容修改；汇总不受展示行数限制。报告不输出原始选项值或文件路径，但节点名称仍可能敏感。

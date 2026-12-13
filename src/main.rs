@@ -1,11 +1,13 @@
 use anyhow::{Context, Result};
 use clap::{Parser, Subcommand};
 use comfyui_catalog_doctor::{
-    analyze_object_info, benchmark_dir, clean_synthetic_dir, create_synthetic_dir,
-    now_unix_seconds, probe_object_info, render_html_report,
+    analyze_object_info, benchmark_dir, clean_synthetic_dir, compare_catalogs,
+    create_synthetic_dir, now_unix_seconds, probe_object_info, render_html_report,
 };
 use serde_json::json;
 use std::fs;
+use std::io::Read;
+use std::path::Path;
 use std::path::PathBuf;
 
 #[derive(Debug, Parser)]
@@ -33,6 +35,19 @@ enum Commands {
         #[arg(long)]
         output: Option<PathBuf>,
         /// Also write a self-contained HTML report.
+        #[arg(long)]
+        html: Option<PathBuf>,
+    },
+    /// Compare two complete saved catalog snapshots.
+    Compare {
+        #[arg(long)]
+        before: PathBuf,
+        #[arg(long)]
+        after: PathBuf,
+        #[arg(long, default_value_t = 100)]
+        top: usize,
+        #[arg(long)]
+        output: Option<PathBuf>,
         #[arg(long)]
         html: Option<PathBuf>,
     },
@@ -98,6 +113,19 @@ enum Commands {
     },
 }
 
+fn read_snapshot(path: &Path) -> Result<Vec<u8>> {
+    let mut bytes = Vec::new();
+    fs::File::open(path)
+        .with_context(|| format!("could not open {}", path.display()))?
+        .take(256 * 1024 * 1024 + 1)
+        .read_to_end(&mut bytes)?;
+    anyhow::ensure!(
+        bytes.len() <= 256 * 1024 * 1024,
+        "input exceeds the 256 MiB safety limit"
+    );
+    Ok(bytes)
+}
+
 fn main() -> Result<()> {
     let cli = Cli::parse();
     let (command_name, report, output, html) = match cli.command {
@@ -107,10 +135,19 @@ fn main() -> Result<()> {
             output,
             html,
         } => {
-            let bytes =
-                fs::read(&input).with_context(|| format!("could not read {}", input.display()))?;
+            let bytes = read_snapshot(&input)?;
             let result = analyze_object_info(&bytes, top)?;
             ("analyze", result, output, html)
+        }
+        Commands::Compare {
+            before,
+            after,
+            top,
+            output,
+            html,
+        } => {
+            let result = compare_catalogs(&read_snapshot(&before)?, &read_snapshot(&after)?, top)?;
+            ("compare", result, output, html)
         }
         Commands::Probe {
             url,

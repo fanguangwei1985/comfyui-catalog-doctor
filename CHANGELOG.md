@@ -2,6 +2,12 @@
 
 All notable changes to this project are documented here.
 
+## [0.4.0] - 2026-12-14
+
+- Compare complete catalog snapshots for additions, removals, modifications and size/choice changes.
+- Add bounded offline reads and a catalog-change HTML table.
+- Test equal-size edits, complete counts, value privacy and malformed input.
+
 ## [0.3.1] - 2026-12-08
 
 - Corrected the synthetic benchmark default to create a flat input directory, matching ComfyUI's input dropdown enumeration.
