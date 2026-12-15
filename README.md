@@ -21,7 +21,7 @@ The tool is read-only when inspecting existing files and does not install, patch
 - Compare two catalog snapshots and identify added, removed, and modified node definitions.
 - Check workflow node-type coverage against a saved catalog (not full graph validation).
 - Benchmark flat directory enumeration, `DirEntry::file_type`, and per-entry metadata calls with unmeasured warm-ups and rotating measurement order.
-- Report the detected filesystem type on Linux without exposing mount points or server names; retain raw timing samples and withhold high percentiles below minimum sample counts.
+- Report filesystem types on Linux and Windows (including remote Windows drives) without exposing mount points or server names; retain raw timing samples and withhold high percentiles below minimum sample counts.
 - Generate flat synthetic `.png` placeholder files for repeatable tests.
 - Export machine-readable JSON and self-contained HTML reports.
 - Redact absolute paths and endpoint hosts in generated reports.
@@ -109,14 +109,14 @@ The synthetic files are zero-byte placeholders named `.png`; they are not valid 
 - Directory benchmarks are flat, not recursive.
 - Results are affected by operating-system cache state, storage type, mount options, antivirus scanning, and concurrent I/O. Warm-up passes are best-effort; cold-cache testing is not implemented.
 - The current benchmark compares enumeration and metadata APIs; it does not claim that one API is universally faster.
-- Only local NAS Btrfs synthetic tests have been recorded; SMB/NFS and representative real ComfyUI input workloads remain untested.
+- Local NAS Btrfs and Windows NTFS baselines have been recorded, including a real Windows ComfyUI input scan. SMB/NFS mounts remain untested.
 - Live probing currently expects an endpoint that can be accessed without an additional authentication header.
 - Catalog size estimates are based on serialized JSON node definitions and recognized choice arrays; they are diagnostic estimates, not frontend memory measurements.
 - `check-workflow` checks node-type presence only. It does not validate graph links, required inputs, widget slots, combo values, model files, or nested subgraphs.
 
 ## Test results
 
-See [docs/TEST_RESULTS.md](docs/TEST_RESULTS.md) for the v0.5.0 cross-platform CI, Windows baseline, NAS Btrfs synthetic measurements, and their limitations. Local Btrfs and Windows SSD results are not SMB/NFS measurements.
+See [docs/TEST_RESULTS.md](docs/TEST_RESULTS.md) for v0.5.0/v0.6.0-development CI, Windows NTFS and NAS Btrfs measurements, and their limitations. Local filesystem results are not SMB/NFS measurements.
 
 ## Development and roadmap
 

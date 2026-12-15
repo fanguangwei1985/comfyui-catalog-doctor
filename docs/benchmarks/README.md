@@ -38,11 +38,29 @@ Raw reports:
 - [nas-btrfs-5408.json](nas-btrfs-5408.json)
 - [nas-btrfs-50000.json](nas-btrfs-50000.json)
 
+## Windows NTFS samples
+
+These reports were produced by the Windows x64 CI artifact on a Windows workstation. The test volume was identified as local NTFS through Win32 volume APIs. The actual ComfyUI input directory was scanned read-only; no filenames or absolute paths are included in the reports.
+
+Method: 3 unmeasured warm-up cycles, 40 measured rounds, rotating operation order, OS-managed caches (not flushed). Synthetic directories again contained zero-byte `.png` placeholders.
+
+| Workload | Entries | read_dir median / p95 | read_dir + file_type median / p95 | read_dir + metadata median / p95 | Warm-up / measured time |
+|---|---:|---:|---:|---:|---:|
+| Real ComfyUI input | 463 (439 files, 24 dirs) | 162 / 183 µs | 161 / 181 µs | 161 / 171 µs | 4 / 19 ms |
+| Synthetic | 5,408 | 1,988 / 2,247 µs | 1,950 / 2,479 µs | 1,980 / 2,348 µs | 17 / 242 ms |
+| Synthetic | 50,000 | 19,513 / 22,982 µs | 18,644 / 22,784 µs | 18,930 / 23,097 µs | 193 / 2,337 ms |
+
+Raw reports:
+
+- [windows-ntfs-comfyui-input.json](windows-ntfs-comfyui-input.json)
+- [windows-ntfs-5408.json](windows-ntfs-5408.json)
+- [windows-ntfs-50000.json](windows-ntfs-50000.json)
+
 ## Interpretation and limits
 
-- These are one set of warm-cache-biased synthetic measurements on one local Btrfs volume, not a universal filesystem ranking.
-- The 50,000-entry run scales close to linearly against the 5,408-entry run on this volume.
-- In these runs, per-entry metadata calls were materially more expensive than enumeration or `file_type`. This is an observation about this workload and mount, not a claim that `file_type` is always faster on every filesystem.
-- The NAS ComfyUI input directory inspected separately contained only one file and one subdirectory, so it was too small to represent a real input-dropdown workload.
-- No SMB or NFS mount was present in this NAS test environment. These results are **not** SMB/NFS measurements.
-- p99 is null because 40 samples do not meet the configured 200-sample display threshold.
+- These are per-host baselines, not a controlled ranking of NTFS against Btrfs: the Windows workstation and NAS differ in hardware, storage device, kernel, and runtime.
+- Within these Windows NTFS runs, enumeration, `file_type`, and metadata medians were close. Within the NAS Btrfs runs, metadata calls were substantially more expensive. This is an observed difference between these specific environments, not a universal rule.
+- The real Windows ComfyUI input directory had 463 immediate entries and is more representative than the NAS input directory inspected during this run, which had only two entries.
+- Both synthetic workloads use empty placeholder files, not valid images. They measure directory operations, not image decoding or ComfyUI workflow execution.
+- All reports are single-run, warm-cache-biased measurements. p95 is descriptive and p99 is withheld below 200 samples; neither is a confidence interval.
+- No SMB or NFS client mount was included in these reports. SMB/NFS remain untested.

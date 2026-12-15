@@ -21,7 +21,7 @@
 - 对比两个节点目录快照，识别新增、删除和修改的节点定义。
 - 对 UI 工作流和 API Prompt 做节点类型覆盖检查（不是完整图结构校验）。
 - 使用预热轮次和轮换测量顺序，对比目录枚举、`DirEntry::file_type` 和逐文件 Metadata 调用耗时。
-- Linux 下识别文件系统类型，不输出挂载点或服务器名称；保留原始样本，样本不足时不显示高分位数。
+- Linux 和 Windows 下识别文件系统类型（包括 Windows 网络驱动器），不输出挂载点或服务器名称；保留原始样本，样本不足时不显示高分位数。
 - 生成可重复使用的扁平合成 `.png` 占位文件目录。
 - 输出机器可读 JSON 和独立 HTML 报告。
 - 报告默认隐藏绝对路径和接口主机地址。
@@ -109,14 +109,14 @@ comfyui-catalog-doctor check-workflow --catalog object_info.json --workflow work
 - 目录基准测试目前只扫描第一层，不递归。
 - 测试结果受操作系统缓存状态、存储介质、挂载选项、杀毒软件和并发 I/O 影响。预热只是尽力稳定缓存；当前没有冷缓存测试。
 - 当前版本比较枚举和元数据 API，不宣称某一种 API 在所有环境都更快。
-- 目前只有 NAS 本地 Btrfs 合成目录测试；SMB/NFS 和具有代表性的真实 ComfyUI 输入目录负载仍未测试。
+- 已记录 NAS 本地 Btrfs 与 Windows NTFS 基线，并测试了真实 Windows ComfyUI 输入目录；SMB/NFS 挂载仍未测试。
 - 实时探测目前要求接口无需额外认证请求头即可访问。
 - 节点大小是按序列化 JSON 和可识别选项数组估算，不等于前端实际内存占用。
 - `check-workflow` 只检查节点类型是否存在，不检查连线、必填输入、控件槽位、下拉选项、模型文件或嵌套子图。
 
 ## 测试记录
 
-v0.5.0 跨平台 CI、Windows 基线、NAS Btrfs 合成测试数据及其限制见 [docs/TEST_RESULTS.md](docs/TEST_RESULTS.md)。本地 Btrfs 和 Windows SSD 数据都不能代表 SMB/NFS 性能。
+v0.5.0/v0.6.0 开发版 CI、Windows NTFS 与 NAS Btrfs 测试数据及其限制见 [docs/TEST_RESULTS.md](docs/TEST_RESULTS.md)。本地文件系统数据不能代表 SMB/NFS 性能。
 
 ## 开发与路线图
 

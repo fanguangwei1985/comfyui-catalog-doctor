@@ -41,7 +41,7 @@ Implemented:
 Important limitations:
 - `check-workflow` checks **node-type presence only**. It does not validate graph links, required inputs, widget-slot alignment, combo values, deprecations, model files, or nested subgraphs.
 - Directory benchmarks are flat and do not yet prove SMB or NFS performance.
-- v0.5.0's original measurements were warm-cache Windows local-volume observations. They must not be conflated with the separate v0.6.0-development NAS Btrfs synthetic measurements.
+- v0.5.0's original measurements were warm-cache Windows local-volume observations. v0.6.0 adds separately recorded Windows NTFS and NAS Btrfs runs with the same warm-up/round methodology; neither is an SMB/NFS measurement.
 - CI passing is not evidence that network filesystems were benchmarked.
 
 ## v0.6.0 development status
@@ -51,10 +51,10 @@ Implemented in the current development branch:
 - Configurable unmeasured warm-up cycles (`--warmup-rounds`, default 3) and measured rounds (`--rounds`, default 40, maximum 200).
 - Rotating the first measurement operation each round to reduce fixed-order bias.
 - Retaining raw timing samples; p95 is withheld below 40 samples and p99 below 200.
-- Linux filesystem-type detection from `/proc/self/mountinfo`, with mount point and mount source omitted.
+- Linux filesystem-type detection from `/proc/self/mountinfo` and Windows volume detection through Win32 APIs, with mount points, server names, volume labels, and mount sources omitted.
 - Cross-checking entry, file, and directory counts across all three operations to detect a directory changing during measurement.
 - HTML display of filesystem class, warm-up count, and percentile availability.
-- Initial local NAS Btrfs synthetic evidence at 5,408 and 50,000 entries, documented with raw reports in `docs/benchmarks/`.
+- Initial local NAS Btrfs synthetic evidence at 5,408 and 50,000 entries, plus Windows NTFS synthetic evidence at the same sizes and a real 463-entry ComfyUI input scan. Raw reports are in `docs/benchmarks/`.
 
 Still outstanding for credible storage coverage:
 
@@ -76,7 +76,7 @@ Still outstanding for credible storage coverage:
 
 ### P1 — v0.6.x: storage benchmark credibility
 
-- [partial] Test on actual local storage and mounted NAS shares. Local NAS Btrfs synthetic runs are recorded; SMB/NFS mounts still need direct tests. Redact server names, mount points, and absolute paths.
+- [partial] Test on actual local storage and mounted NAS shares. Local NAS Btrfs and Windows NTFS baselines are recorded; SMB/NFS mounts still need direct tests. Redact server names, mount points, and absolute paths.
 - [x] Add explicit warm-up rounds and configurable repetitions. Withhold p95/p99 below the documented sample thresholds.
 - [partial] Record OS, architecture, filesystem type, entry/file/directory counts, method, cache mode, and tool version. Linux and Windows filesystem types are detected; macOS identification and richer OS-version metadata remain.
 - [ ] Compare two benchmark reports only when their methods and environment metadata are compatible; show differences without declaring a universal winner.
