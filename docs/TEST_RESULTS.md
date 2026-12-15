@@ -14,6 +14,54 @@ The v0.5.0 commit `933ede0456ec301161ce34f1a2895e69ccb04285` passed GitHub Actio
 
 This verifies the automated source/build checks on GitHub-hosted runners. It does **not** verify real NAS/SMB/NFS performance, ComfyUI end-to-end execution, cold-cache behavior, or concurrent generation workloads.
 
+## v0.6.0 development: NAS Btrfs synthetic benchmark
+
+- Host class: NAS Linux x86_64.
+- Rust toolchain: 1.100.1, installed in an isolated project toolchain directory (not system-wide).
+- Filesystem detected by the tool: local Btrfs.
+- Workload: zero-byte synthetic `.png` placeholders; 3 unmeasured warm-up cycles and 40 measured rounds.
+- The ownership marker was excluded from all entry counts.
+- The benchmark reports omit the absolute path, mount point, and mount source.
+
+### Local NAS build and test checks
+
+| Check | Result |
+|---|---:|
+| `cargo fmt --all -- --check` | Passed |
+| `cargo test --all-targets` | 26 passed, 0 failed |
+| `cargo clippy --all-targets -- -D warnings` | Passed |
+| `cargo build --release` | Passed |
+| Read-only smoke test against the NAS ComfyUI input directory | Passed; 1 file and 1 subdirectory, too small for a performance claim |
+
+These are local NAS checks. Cross-platform GitHub CI for the v0.6.0 development branch passed in run `49502420870`; Windows, Linux, and macOS jobs all succeeded and uploaded short-lived binaries.
+
+| Entries | read_dir median / p95 | read_dir + file_type median / p95 | read_dir + metadata median / p95 | Warm-up / measured time |
+|---:|---:|---:|---:|---:|
+| 5,408 | 811 / 1,005 µs | 820 / 1,015 µs | 6,661 / 10,840 µs | 25 / 353 ms |
+| 50,000 | 7,955 / 8,442 µs | 8,190 / 8,538 µs | 66,772 / 72,563 µs | 239 / 3,345 ms |
+
+Raw reports and exact reproduction notes are in [docs/benchmarks/](benchmarks/README.md). These are single-run, local Btrfs, warm-cache-biased synthetic measurements; they are not a universal filesystem comparison. p99 is null because 40 samples are below the 200-sample display threshold.
+
+The NAS ComfyUI input directory inspected separately contained only one file and one subdirectory, so it was too small to represent a realistic dropdown workload. No SMB or NFS mount was present in this NAS test environment; **SMB and NFS remain untested**.
+
+## v0.6.0 development: Windows NTFS benchmark
+
+- Windows x64 artifact built by GitHub Actions; CI run `49502420870` passed on Windows, Linux, and macOS. Each platform uploaded a 14-day build artifact.
+- Windows volume detection reported `NTFS`, class `local`, using Win32 volume APIs.
+- Actual ComfyUI input directory: 463 immediate entries (439 files, 24 directories), read-only scan.
+- Synthetic NTFS workloads: 5,408 and 50,000 zero-byte `.png` placeholders.
+- Both real and synthetic runs used 3 warm-up cycles and 40 measured rounds.
+
+| Workload | Entries | read_dir median / p95 | file_type median / p95 | metadata median / p95 | Warm-up / measured time |
+|---|---:|---:|---:|---:|---:|
+| Real ComfyUI input | 463 | 162 / 183 µs | 161 / 181 µs | 161 / 171 µs | 4 / 19 ms |
+| Synthetic | 5,408 | 1,988 / 2,247 µs | 1,950 / 2,479 µs | 1,980 / 2,348 µs | 17 / 242 ms |
+| Synthetic | 50,000 | 19,513 / 22,982 µs | 18,644 / 22,784 µs | 18,930 / 23,097 µs | 193 / 2,337 ms |
+
+Raw reports are included in `docs/benchmarks/`. These Windows measurements are a per-host NTFS baseline, not a controlled comparison against the NAS Btrfs host. The three operations were close in this Windows run; Btrfs metadata calls were substantially slower relative to enumeration in the separate NAS run. That is an observation about these two environments, not a universal filesystem rule.
+
+SMB and NFS client mounts are still untested.
+
 ## Initial Windows v0.3.1 build and benchmark
 
 ### Build environment

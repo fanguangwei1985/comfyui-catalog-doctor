@@ -2,7 +2,7 @@
 
 A local-first Rust CLI for diagnosing ComfyUI catalog size and input-directory filesystem costs.
 
-**Status:** experimental prototype, v0.5.0. Not affiliated with or endorsed by Comfy-Org, OpenAI, or any ComfyUI extension author.
+**Status:** experimental prototype, v0.6.0 development. Not affiliated with or endorsed by Comfy-Org, OpenAI, or any ComfyUI extension author.
 
 ## Why this exists
 
@@ -20,7 +20,8 @@ The tool is read-only when inspecting existing files and does not install, patch
 - Rank the largest node definitions and input-choice arrays.
 - Compare two catalog snapshots and identify added, removed, and modified node definitions.
 - Check workflow node-type coverage against a saved catalog (not full graph validation).
-- Benchmark flat directory enumeration, `DirEntry::file_type`, and per-entry metadata calls.
+- Benchmark flat directory enumeration, `DirEntry::file_type`, and per-entry metadata calls with unmeasured warm-ups and rotating measurement order.
+- Report filesystem types on Linux and Windows (including remote Windows drives) without exposing mount points or server names; retain raw timing samples and withhold high percentiles below minimum sample counts.
 - Generate flat synthetic `.png` placeholder files for repeatable tests.
 - Export machine-readable JSON and self-contained HTML reports.
 - Redact absolute paths and endpoint hosts in generated reports.
@@ -74,10 +75,10 @@ The probe reports request/body-read time separately from local JSON analysis tim
 ### Benchmark an existing input directory (read-only)
 
 ```powershell
-comfyui-catalog-doctor bench-dir --path "C:\ComfyUI\input" --rounds 5 --output input-benchmark.json --html input-benchmark.html
+comfyui-catalog-doctor bench-dir --path "C:\ComfyUI\input" --rounds 40 --warmup-rounds 3 --output input-benchmark.json --html input-benchmark.html
 ```
 
-This benchmark scans only the immediate directory, matching the flat file-listing behavior relevant to ComfyUI input dropdowns. It does not recurse into subdirectories and does not modify the directory.
+This benchmark scans only the immediate directory, matching the flat file-listing behavior relevant to ComfyUI input dropdowns. It does not recurse into subdirectories and does not modify the directory. Each warm-up cycle runs all three operations but is excluded from the measured samples. The first operation rotates between measured rounds to reduce fixed-order bias. The operating system controls cache state; the tool never flushes caches. On Linux, the report detects the filesystem type from mount information (for example, `btrfs`, `cifs`, or `nfs`). On Windows, it uses volume information and distinguishes remote drives from local volumes. Mount points, server names, volume labels, and mount sources are never included. macOS filesystem identification is not implemented yet. p95 is shown only with 40 or more samples and p99 only with 200 or more; these are display guards, not confidence intervals.
 
 ### Create a synthetic flat directory
 
@@ -88,7 +89,7 @@ comfyui-catalog-doctor synth --path ".\comfyui-input-5408" --files 5408 --dirs 0
 Then benchmark and clean it:
 
 ```powershell
-comfyui-catalog-doctor bench-dir --path ".\comfyui-input-5408" --rounds 5
+comfyui-catalog-doctor bench-dir --path ".\comfyui-input-5408" --rounds 40 --warmup-rounds 3
 comfyui-catalog-doctor clean-synth --path ".\comfyui-input-5408" --confirm
 ```
 
@@ -106,16 +107,16 @@ The synthetic files are zero-byte placeholders named `.png`; they are not valid 
 ## Current limitations
 
 - Directory benchmarks are flat, not recursive.
-- Results are affected by warm/cold filesystem caches, storage type, mount options, antivirus scanning, and concurrent I/O.
+- Results are affected by operating-system cache state, storage type, mount options, antivirus scanning, and concurrent I/O. Warm-up passes are best-effort; cold-cache testing is not implemented.
 - The current benchmark compares enumeration and metadata APIs; it does not claim that one API is universally faster.
-- No SMB/NFS/NAS performance claim is made until those mounts are tested directly.
+- Local NAS Btrfs and Windows NTFS baselines have been recorded, including a real Windows ComfyUI input scan. SMB/NFS mounts remain untested.
 - Live probing currently expects an endpoint that can be accessed without an additional authentication header.
 - Catalog size estimates are based on serialized JSON node definitions and recognized choice arrays; they are diagnostic estimates, not frontend memory measurements.
 - `check-workflow` checks node-type presence only. It does not validate graph links, required inputs, widget slots, combo values, model files, or nested subgraphs.
 
 ## Test results
 
-See [docs/TEST_RESULTS.md](docs/TEST_RESULTS.md) for local Windows benchmark measurements and verified CI results. Local Windows SSD results are not NAS/SMB/NFS results.
+See [docs/TEST_RESULTS.md](docs/TEST_RESULTS.md) for v0.5.0/v0.6.0-development CI, Windows NTFS and NAS Btrfs measurements, and their limitations. Local filesystem results are not SMB/NFS measurements.
 
 ## Development and roadmap
 

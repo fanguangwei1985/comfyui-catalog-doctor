@@ -2,6 +2,15 @@
 
 All notable changes to this project are documented here.
 
+## [Unreleased]
+
+- Improve directory benchmark methodology with configurable unmeasured warm-up cycles and rotating operation order.
+- Increase the measured-round limit to 200, retain raw samples, and withhold p95/p99 until 40/200 samples respectively.
+- Detect Linux and Windows filesystem types, classify remote Windows drives, and redact mount points, server names, volume labels, and mount sources.
+- Verify entry, file, and directory counts across all benchmark methods to detect concurrent directory changes.
+- Add filesystem and sample-adequacy details to HTML reports.
+- Upload short-lived Windows, Linux, and macOS CI build artifacts for smoke testing.
+
 ## [0.5.0] - 2026-12-14
 
 - Audit node-type coverage for exported UI workflows and API prompts, including wrapped API requests.

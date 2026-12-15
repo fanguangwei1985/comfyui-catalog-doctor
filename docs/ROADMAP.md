@@ -1,7 +1,7 @@
 # Project roadmap and reference review
 
 Last reviewed: 2026-12-15  
-Current project version: v0.5.0
+Current project version: v0.6.0 (development; not released)
 
 ## Positioning
 
@@ -27,7 +27,7 @@ The following are upstream projects reviewed on 2026-12-15. Their features are r
 | [Comfy-Org/comfyui-benchmark](https://github.com/Comfy-Org/comfyui-benchmark) | Workflow operation timelines, iteration timing, and optional RAM/VRAM/GPU-utilization/power sampling with multi-run visualization. | Benchmark metadata, comparable runs, clear separation of workload time and measurement overhead. | Turning Catalog Doctor into another GPU/workflow inference benchmark. Our focus is storage and catalog diagnostics. |
 | [Comfy-Org/comfy-mcp](https://github.com/Comfy-Org/comfy-mcp) | Agent-facing wrappers around Comfy CLI validation and node-dependency inspection, with structured results and read-only preflight flows. | A stable report contract that an MCP or agent can consume later. | Making MCP a required dependency for the standalone CLI. |
 
-## Current v0.5.0 boundary
+## v0.5.0 baseline
 
 Implemented:
 - Saved/live `/object_info` size and choice-list analysis.
@@ -40,9 +40,28 @@ Implemented:
 
 Important limitations:
 - `check-workflow` checks **node-type presence only**. It does not validate graph links, required inputs, widget-slot alignment, combo values, deprecations, model files, or nested subgraphs.
-- Directory benchmarks are flat and currently do not prove SMB, NFS, or NAS performance.
-- Existing benchmark results are warm-cache Windows local-volume observations. Small sample counts do not support strong tail-latency claims.
-- The current test-results document must distinguish successful cross-platform CI from real storage tests; CI passing is not evidence that network filesystems were benchmarked.
+- Directory benchmarks are flat and do not yet prove SMB or NFS performance.
+- v0.5.0's original measurements were warm-cache Windows local-volume observations. v0.6.0 adds separately recorded Windows NTFS and NAS Btrfs runs with the same warm-up/round methodology; neither is an SMB/NFS measurement.
+- CI passing is not evidence that network filesystems were benchmarked.
+
+## v0.6.0 development status
+
+Implemented in the current development branch:
+
+- Configurable unmeasured warm-up cycles (`--warmup-rounds`, default 3) and measured rounds (`--rounds`, default 40, maximum 200).
+- Rotating the first measurement operation each round to reduce fixed-order bias.
+- Retaining raw timing samples; p95 is withheld below 40 samples and p99 below 200.
+- Linux filesystem-type detection from `/proc/self/mountinfo` and Windows volume detection through Win32 APIs, with mount points, server names, volume labels, and mount sources omitted.
+- Cross-checking entry, file, and directory counts across all three operations to detect a directory changing during measurement.
+- HTML display of filesystem class, warm-up count, and percentile availability.
+- Initial local NAS Btrfs synthetic evidence at 5,408 and 50,000 entries, plus Windows NTFS synthetic evidence at the same sizes and a real 463-entry ComfyUI input scan. Raw reports are in `docs/benchmarks/`.
+
+Still outstanding for credible storage coverage:
+
+- Real SMB and NFS measurements on mounted shares.
+- Comparable-report diffing with environment/method compatibility checks.
+- Opt-in cold-cache testing (without automatic cache flushing).
+- Separate nested-directory workload tests.
 
 ## Prioritized roadmap
 
@@ -53,16 +72,16 @@ Important limitations:
 - Add a versioned JSON report schema and document stable fields, exit codes, and failure behavior.
 - Refresh test records whenever CI or real-machine tests change; label CI, unit tests, and hardware/filesystem measurements separately.
 - Add CLI smoke tests and fixtures for empty, malformed, oversized, and adversarial input.
-- Publish reproducible release artifacts for supported targets with SHA-256 checksums; do not claim a binary exists until it is attached and verified.
+- Upload 14-day Windows/Linux/macOS CI build artifacts for smoke testing; permanent release binaries and SHA-256 checksums remain pending.
 
 ### P1 — v0.6.x: storage benchmark credibility
 
-- Test on actual local storage and mounted NAS shares. Record filesystem type and mount context where the OS exposes them, while redacting server names and absolute paths.
-- Add explicit warm-up rounds and configurable repetitions. Do not present p95/p99 as meaningful tail estimates when the sample count is too small.
-- Record OS, architecture, filesystem/mount type, entry count, file/directory mix, benchmark method, cache mode, and tool version in every result.
-- Compare two benchmark reports only when their methods and environment metadata are compatible; show differences without declaring a universal winner.
-- Keep cold-cache testing opt-in and documented. Never flush system caches or change mount options automatically.
-- Test flat and nested layouts separately; the default flat test remains aligned with ComfyUI input-dropdown enumeration.
+- [partial] Test on actual local storage and mounted NAS shares. Local NAS Btrfs and Windows NTFS baselines are recorded; SMB/NFS mounts still need direct tests. Redact server names, mount points, and absolute paths.
+- [x] Add explicit warm-up rounds and configurable repetitions. Withhold p95/p99 below the documented sample thresholds.
+- [partial] Record OS, architecture, filesystem type, entry/file/directory counts, method, cache mode, and tool version. Linux and Windows filesystem types are detected; macOS identification and richer OS-version metadata remain.
+- [ ] Compare two benchmark reports only when their methods and environment metadata are compatible; show differences without declaring a universal winner.
+- [ ] Keep cold-cache testing opt-in and documented. Never flush system caches or change mount options automatically.
+- [ ] Test flat and nested layouts separately; the default flat test remains aligned with ComfyUI input-dropdown enumeration.
 
 ### P2 — v0.7.x: read-only environment snapshot and diff
 
