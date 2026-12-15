@@ -1,8 +1,9 @@
 use anyhow::{Context, Result};
 use clap::{Parser, Subcommand};
 use comfyui_catalog_doctor::{
-    analyze_object_info, audit_workflow, benchmark_dir, clean_synthetic_dir, compare_catalogs,
-    create_synthetic_dir, now_unix_seconds, probe_object_info, render_html_report,
+    analyze_object_info, audit_workflow, benchmark_dir_with_options, clean_synthetic_dir,
+    compare_catalogs, create_synthetic_dir, now_unix_seconds, probe_object_info,
+    render_html_report,
 };
 use serde_json::json;
 use std::fs;
@@ -85,9 +86,12 @@ enum Commands {
         /// Directory to scan. The directory is read-only.
         #[arg(long)]
         path: PathBuf,
-        /// Number of repetitions (1..=20).
-        #[arg(long, default_value_t = 5)]
+        /// Number of measured repetitions (1..=200).
+        #[arg(long, default_value_t = 40)]
         rounds: usize,
+        /// Number of unmeasured warm-up cycles (0..=20).
+        #[arg(long, default_value_t = 3)]
+        warmup_rounds: usize,
         /// Write the report to this JSON file instead of stdout.
         #[arg(long)]
         output: Option<PathBuf>,
@@ -182,10 +186,11 @@ fn main() -> Result<()> {
         Commands::BenchDir {
             path,
             rounds,
+            warmup_rounds,
             output,
             html,
         } => {
-            let result = benchmark_dir(&path, rounds)?;
+            let result = benchmark_dir_with_options(&path, rounds, warmup_rounds)?;
             ("bench-dir", result, output, html)
         }
         Commands::Synth {

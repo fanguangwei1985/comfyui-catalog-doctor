@@ -2,7 +2,7 @@
 
 一个本地优先的 Rust CLI，用于诊断 ComfyUI 节点目录体积和输入目录文件系统性能。
 
-**状态：** 实验性原型，v0.5.0。与 Comfy-Org、OpenAI 或任何 ComfyUI 插件作者均无隶属或背书关系。
+**状态：** 实验性原型，v0.6.0 开发中。与 Comfy-Org、OpenAI 或任何 ComfyUI 插件作者均无隶属或背书关系。
 
 ## 为什么做它
 
@@ -20,7 +20,8 @@
 - 排序展示最大的节点定义和输入选项列表。
 - 对比两个节点目录快照，识别新增、删除和修改的节点定义。
 - 对 UI 工作流和 API Prompt 做节点类型覆盖检查（不是完整图结构校验）。
-- 对比目录枚举、`DirEntry::file_type` 和逐文件 Metadata 调用耗时。
+- 使用预热轮次和轮换测量顺序，对比目录枚举、`DirEntry::file_type` 和逐文件 Metadata 调用耗时。
+- Linux 下识别文件系统类型，不输出挂载点或服务器名称；保留原始样本，样本不足时不显示高分位数。
 - 生成可重复使用的扁平合成 `.png` 占位文件目录。
 - 输出机器可读 JSON 和独立 HTML 报告。
 - 报告默认隐藏绝对路径和接口主机地址。
@@ -58,10 +59,10 @@ comfyui-catalog-doctor probe --url "http://127.0.0.1:8188/object_info" --timeout
 ### 只读测试现有输入目录
 
 ```powershell
-comfyui-catalog-doctor bench-dir --path "C:\ComfyUI\input" --rounds 5 --output input-benchmark.json --html input-benchmark.html
+comfyui-catalog-doctor bench-dir --path "C:\ComfyUI\input" --rounds 40 --warmup-rounds 3 --output input-benchmark.json --html input-benchmark.html
 ```
 
-只扫描目录第一层，不递归，贴近 ComfyUI 输入下拉列表的扁平枚举行为。不会创建、修改或删除目录中的文件。
+只扫描目录第一层，不递归，贴近 ComfyUI 输入下拉列表的扁平枚举行为。不会创建、修改或删除目录中的文件。每个预热轮次都会执行三种操作，但不计入正式样本；正式测量时会轮换三种操作的起始顺序，降低固定顺序造成的偏差。缓存状态仍由操作系统控制，工具不会清空缓存。Linux 报告会记录文件系统类型（例如 `btrfs`、`cifs`、`nfs`），但不会记录挂载点或挂载源；其他平台暂时显示不可用。p95 至少需要 40 个样本，p99 至少需要 200 个样本才显示，这只是显示门槛，不代表统计置信区间。
 
 ### 生成扁平合成目录
 
@@ -72,7 +73,7 @@ comfyui-catalog-doctor synth --path ".\comfyui-input-5408" --files 5408 --dirs 0
 然后执行测试和清理：
 
 ```powershell
-comfyui-catalog-doctor bench-dir --path ".\comfyui-input-5408" --rounds 5
+comfyui-catalog-doctor bench-dir --path ".\comfyui-input-5408" --rounds 40 --warmup-rounds 3
 comfyui-catalog-doctor clean-synth --path ".\comfyui-input-5408" --confirm
 ```
 
@@ -106,16 +107,16 @@ comfyui-catalog-doctor check-workflow --catalog object_info.json --workflow work
 ## 当前限制
 
 - 目录基准测试目前只扫描第一层，不递归。
-- 测试结果受文件系统缓存、存储介质、挂载选项、杀毒软件和并发 I/O 影响。
+- 测试结果受操作系统缓存状态、存储介质、挂载选项、杀毒软件和并发 I/O 影响。预热只是尽力稳定缓存；当前没有冷缓存测试。
 - 当前版本比较枚举和元数据 API，不宣称某一种 API 在所有环境都更快。
-- 尚未直接完成 SMB/NFS/NAS 性能测试，因此不对网络存储性能作结论。
+- 目前只有 NAS 本地 Btrfs 合成目录测试；SMB/NFS 和具有代表性的真实 ComfyUI 输入目录负载仍未测试。
 - 实时探测目前要求接口无需额外认证请求头即可访问。
 - 节点大小是按序列化 JSON 和可识别选项数组估算，不等于前端实际内存占用。
 - `check-workflow` 只检查节点类型是否存在，不检查连线、必填输入、控件槽位、下拉选项、模型文件或嵌套子图。
 
 ## 测试记录
 
-实际 Windows 本地卷基准数据和最新跨平台 CI 记录见 [docs/TEST_RESULTS.md](docs/TEST_RESULTS.md)。Windows 本地 SSD 数据不能代表 NAS/SMB/NFS 性能。
+v0.5.0 跨平台 CI、Windows 基线、NAS Btrfs 合成测试数据及其限制见 [docs/TEST_RESULTS.md](docs/TEST_RESULTS.md)。本地 Btrfs 和 Windows SSD 数据都不能代表 SMB/NFS 性能。
 
 ## 开发与路线图
 

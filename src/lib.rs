@@ -2,6 +2,7 @@ mod compare;
 pub use compare::compare_catalogs;
 mod workflow;
 pub use workflow::audit_workflow;
+mod fs_info;
 
 use anyhow::{Context, Result, bail};
 use serde_json::{Value, json};
@@ -228,20 +229,38 @@ impl TimingStats {
     }
 
     fn as_json(&self) -> Value {
-        let mut sorted = self.samples_micros.clone();
+        const P95_MIN_SAMPLES: usize = 40;
+        const P99_MIN_SAMPLES: usize = 200;
+
+        let samples = self.samples_micros.clone();
+        let mut sorted = samples.clone();
         sorted.sort_unstable();
         let count = sorted.len();
         let sum: u128 = sorted.iter().sum();
         let mean = if count == 0 { 0 } else { sum / count as u128 };
+        let p95 = if count >= P95_MIN_SAMPLES {
+            json!(quantile(&sorted, 0.95))
+        } else {
+            Value::Null
+        };
+        let p99 = if count >= P99_MIN_SAMPLES {
+            json!(quantile(&sorted, 0.99))
+        } else {
+            Value::Null
+        };
 
         json!({
             "rounds": count,
             "min_us": sorted.first().copied().unwrap_or(0),
             "median_us": quantile(&sorted, 0.50),
-            "p95_us": quantile(&sorted, 0.95),
-            "p99_us": quantile(&sorted, 0.99),
+            "p95_us": p95,
+            "p99_us": p99,
+            "p95_min_samples": P95_MIN_SAMPLES,
+            "p99_min_samples": P99_MIN_SAMPLES,
+            "percentile_method": "nearest_rank",
             "max_us": sorted.last().copied().unwrap_or(0),
-            "mean_us": mean
+            "mean_us": mean,
+            "samples_us": samples
         })
     }
 }
@@ -256,80 +275,171 @@ fn quantile(sorted: &[u128], q: f64) -> u128 {
     sorted[index]
 }
 
+const MAX_BENCH_ROUNDS: usize = 200;
+const MAX_WARMUP_ROUNDS: usize = 20;
+
 fn is_synthetic_marker(entry: &fs::DirEntry) -> bool {
     entry.file_name().as_os_str() == std::ffi::OsStr::new(SYNTH_MARKER)
 }
 
+fn should_skip_entry(entry: &fs::DirEntry, has_synthetic_marker: bool) -> bool {
+    has_synthetic_marker && is_synthetic_marker(entry)
+}
+
+fn count_entries(path: &Path, has_synthetic_marker: bool) -> Result<usize> {
+    let mut count = 0usize;
+    for entry in
+        fs::read_dir(path).with_context(|| format!("cannot enumerate {}", path.display()))?
+    {
+        let entry = entry?;
+        if !should_skip_entry(&entry, has_synthetic_marker) {
+            count += 1;
+        }
+    }
+    Ok(count)
+}
+
+fn count_file_types(path: &Path, has_synthetic_marker: bool) -> Result<(usize, usize, usize)> {
+    let mut entries = 0usize;
+    let mut files = 0usize;
+    let mut directories = 0usize;
+    for entry in
+        fs::read_dir(path).with_context(|| format!("cannot enumerate {}", path.display()))?
+    {
+        let entry = entry?;
+        if should_skip_entry(&entry, has_synthetic_marker) {
+            continue;
+        }
+        entries += 1;
+        let kind = entry.file_type()?;
+        if kind.is_file() {
+            files += 1;
+        } else if kind.is_dir() {
+            directories += 1;
+        }
+    }
+    Ok((entries, files, directories))
+}
+
+fn count_metadata(path: &Path, has_synthetic_marker: bool) -> Result<(usize, usize, usize)> {
+    let mut entries = 0usize;
+    let mut files = 0usize;
+    let mut directories = 0usize;
+    for entry in
+        fs::read_dir(path).with_context(|| format!("cannot enumerate {}", path.display()))?
+    {
+        let entry = entry?;
+        if should_skip_entry(&entry, has_synthetic_marker) {
+            continue;
+        }
+        entries += 1;
+        let metadata = entry.metadata()?;
+        if metadata.is_file() {
+            files += 1;
+        } else if metadata.is_dir() {
+            directories += 1;
+        }
+    }
+    Ok((entries, files, directories))
+}
+
+/// Backwards-compatible benchmark entry point without explicit warm-up passes.
 pub fn benchmark_dir(path: &Path, rounds: usize) -> Result<Value> {
-    if !(1..=20).contains(&rounds) {
-        bail!("rounds must be between 1 and 20");
+    benchmark_dir_with_options(path, rounds, 0)
+}
+
+/// Benchmark a flat directory with unmeasured warm-up passes and rotating measurement order.
+pub fn benchmark_dir_with_options(
+    path: &Path,
+    rounds: usize,
+    warmup_rounds: usize,
+) -> Result<Value> {
+    if !(1..=MAX_BENCH_ROUNDS).contains(&rounds) {
+        bail!("rounds must be between 1 and {MAX_BENCH_ROUNDS}");
+    }
+    if warmup_rounds > MAX_WARMUP_ROUNDS {
+        bail!("warmup_rounds must be between 0 and {MAX_WARMUP_ROUNDS}");
     }
     if !path.is_dir() {
         bail!("{} is not a directory", path.display());
     }
-    let has_synthetic_marker = path.join(SYNTH_MARKER).is_file();
 
+    let has_synthetic_marker = path.join(SYNTH_MARKER).is_file();
+    let warmup_started = Instant::now();
+
+    // Each warm-up cycle exercises all three operations. Rotate the first operation
+    // so that one method does not always receive the same cache state.
+    for warmup in 0..warmup_rounds {
+        for offset in 0..3 {
+            match (warmup + offset) % 3 {
+                0 => {
+                    let _ = count_entries(path, has_synthetic_marker)?;
+                }
+                1 => {
+                    let _ = count_file_types(path, has_synthetic_marker)?;
+                }
+                _ => {
+                    let _ = count_metadata(path, has_synthetic_marker)?;
+                }
+            }
+        }
+    }
+    let warmup_elapsed_ms = warmup_started.elapsed().as_millis();
+
+    let measurement_started = Instant::now();
     let mut enumerate_samples = Vec::with_capacity(rounds);
     let mut file_type_samples = Vec::with_capacity(rounds);
     let mut metadata_samples = Vec::with_capacity(rounds);
-    let mut entry_count = 0usize;
-    let mut file_count = 0usize;
-    let mut directory_count = 0usize;
+    let mut final_counts = (0usize, 0usize, 0usize);
 
-    for _ in 0..rounds {
-        let started = Instant::now();
-        let mut count = 0usize;
-        for entry in
-            fs::read_dir(path).with_context(|| format!("cannot enumerate {}", path.display()))?
+    for round in 0..rounds {
+        let mut enumeration_count = None;
+        let mut file_type_counts = None;
+        let mut metadata_counts = None;
+
+        // Rotate the starting operation on every measured round to reduce fixed-order bias.
+        for offset in 0..3 {
+            match (round + offset) % 3 {
+                0 => {
+                    let started = Instant::now();
+                    enumeration_count = Some(count_entries(path, has_synthetic_marker)?);
+                    enumerate_samples.push(started.elapsed().as_micros());
+                }
+                1 => {
+                    let started = Instant::now();
+                    file_type_counts = Some(count_file_types(path, has_synthetic_marker)?);
+                    file_type_samples.push(started.elapsed().as_micros());
+                }
+                _ => {
+                    let started = Instant::now();
+                    metadata_counts = Some(count_metadata(path, has_synthetic_marker)?);
+                    metadata_samples.push(started.elapsed().as_micros());
+                }
+            }
+        }
+
+        let enumerated = enumeration_count.expect("each round measures read_dir");
+        let by_file_type = file_type_counts.expect("each round measures file_type");
+        let by_metadata = metadata_counts.expect("each round measures metadata");
+        if enumerated != by_file_type.0
+            || by_file_type.0 != by_metadata.0
+            || by_file_type.1 != by_metadata.1
+            || by_file_type.2 != by_metadata.2
         {
-            let entry = entry?;
-            if has_synthetic_marker && is_synthetic_marker(&entry) {
-                continue;
-            }
-            count += 1;
-        }
-        enumerate_samples.push(started.elapsed().as_micros());
-        entry_count = count;
-
-        let started = Instant::now();
-        let mut files = 0usize;
-        let mut directories = 0usize;
-        for entry in fs::read_dir(path)? {
-            let entry = entry?;
-            if has_synthetic_marker && is_synthetic_marker(&entry) {
-                continue;
-            }
-            let kind = entry.file_type()?;
-            if kind.is_file() {
-                files += 1;
-            } else if kind.is_dir() {
-                directories += 1;
-            }
-        }
-        file_type_samples.push(started.elapsed().as_micros());
-        file_count = files;
-        directory_count = directories;
-
-        let started = Instant::now();
-        let mut metadata_files = 0usize;
-        for entry in fs::read_dir(path)? {
-            let entry = entry?;
-            if has_synthetic_marker && is_synthetic_marker(&entry) {
-                continue;
-            }
-            if entry.metadata()?.is_file() {
-                metadata_files += 1;
-            }
-        }
-        metadata_samples.push(started.elapsed().as_micros());
-
-        if metadata_files != file_count {
             bail!(
-                "directory changed during benchmark: file_type counted {file_count}, metadata counted {metadata_files}"
+                "directory changed during benchmark: read_dir counted {enumerated} entries, file_type counted {} entries ({} files, {} directories), metadata counted {} entries ({} files, {} directories)",
+                by_file_type.0,
+                by_file_type.1,
+                by_file_type.2,
+                by_metadata.0,
+                by_metadata.1,
+                by_metadata.2
             );
         }
+        final_counts = (enumerated, by_file_type.1, by_file_type.2);
     }
 
+    let measurement_elapsed_ms = measurement_started.elapsed().as_millis();
     let label = path
         .file_name()
         .and_then(|name| name.to_str())
@@ -340,11 +450,17 @@ pub fn benchmark_dir(path: &Path, rounds: usize) -> Result<Value> {
         "path_redacted": true,
         "platform": std::env::consts::OS,
         "architecture": std::env::consts::ARCH,
+        "filesystem": fs_info::filesystem_info(path),
         "recursive": false,
-        "entry_count": entry_count,
-        "file_count": file_count,
-        "directory_count": directory_count,
+        "entry_count": final_counts.0,
+        "file_count": final_counts.1,
+        "directory_count": final_counts.2,
         "rounds": rounds,
+        "warmup_rounds": warmup_rounds,
+        "cache_mode": "os_managed_not_flushed",
+        "measurement_order": "rotating_start_per_round",
+        "warmup_elapsed_ms": warmup_elapsed_ms,
+        "measurement_elapsed_ms": measurement_elapsed_ms,
         "measurements": {
             "read_dir_only": TimingStats::new(enumerate_samples).as_json(),
             "read_dir_plus_file_type": TimingStats::new(file_type_samples).as_json(),
@@ -353,7 +469,10 @@ pub fn benchmark_dir(path: &Path, rounds: usize) -> Result<Value> {
         "notes": [
             "Scans only the immediate directory, matching ComfyUI's flat input-file dropdown behavior.",
             "The target directory is read-only; no files are created, changed, or deleted.",
-            "Warm-cache and operating-system filesystem caches affect timings. Compare methods on the same machine and mount.",
+            "Warm-up passes are unmeasured and attempt to stabilize caches; the operating system still controls cache state.",
+            "The three measurement methods rotate their starting order each round to reduce fixed-order bias.",
+            "p95 is shown only with at least 40 samples and p99 only with at least 200 samples; this is a display guard, not a statistical confidence guarantee.",
+            "Filesystem type is detected from Linux mount information when available; mount points and mount sources are never included.",
             "Absolute paths are intentionally omitted from the report.",
             "The tool's own synthetic ownership marker is excluded from counts when present."
         ]
@@ -551,15 +670,53 @@ pub fn render_html_report(envelope: &Value) -> String {
         html.push_str("</tbody></table></section>");
     }
 
+    if let Some(filesystem) = result["filesystem"].as_object() {
+        let filesystem_type = filesystem
+            .get("type")
+            .and_then(Value::as_str)
+            .unwrap_or("unavailable");
+        let filesystem_class = filesystem
+            .get("class")
+            .and_then(Value::as_str)
+            .unwrap_or("unknown");
+        let rounds = result["rounds"].as_u64().unwrap_or(0);
+        let warmup_rounds = result["warmup_rounds"].as_u64().unwrap_or(0);
+        html.push_str(&format!(
+            "<p class=\"muted\">Filesystem: {} ({}) · Warm-up cycles: {} · Measured rounds: {} · Cache state: OS-managed, not flushed</p>",
+            html_escape(filesystem_type),
+            html_escape(filesystem_class),
+            warmup_rounds,
+            rounds
+        ));
+    }
+
     if let Some(measurements) = result["measurements"].as_object() {
-        html.push_str("<section><h2>Directory benchmark</h2><table><thead><tr><th>Method</th><th>Median</th><th>p95</th><th>p99</th><th>Rounds</th></tr></thead><tbody>");
+        html.push_str("<section><h2>Directory benchmark</h2><table><thead><tr><th>Method</th><th>Median</th><th>p95 (≥40)</th><th>p99 (≥200)</th><th>Rounds</th></tr></thead><tbody>");
         for (name, stats) in measurements {
+            let p95 = stats["p95_us"]
+                .as_u64()
+                .map(|value| format!("{value} µs"))
+                .unwrap_or_else(|| {
+                    format!(
+                        "n/a (need {} samples)",
+                        stats["p95_min_samples"].as_u64().unwrap_or(0)
+                    )
+                });
+            let p99 = stats["p99_us"]
+                .as_u64()
+                .map(|value| format!("{value} µs"))
+                .unwrap_or_else(|| {
+                    format!(
+                        "n/a (need {} samples)",
+                        stats["p99_min_samples"].as_u64().unwrap_or(0)
+                    )
+                });
             html.push_str(&format!(
-                "<tr><td>{}</td><td>{} µs</td><td>{} µs</td><td>{} µs</td><td>{}</td></tr>",
+                "<tr><td>{}</td><td>{} µs</td><td>{}</td><td>{}</td><td>{}</td></tr>",
                 html_escape(name),
                 stats["median_us"].as_u64().unwrap_or(0),
-                stats["p95_us"].as_u64().unwrap_or(0),
-                stats["p99_us"].as_u64().unwrap_or(0),
+                p95,
+                p99,
                 stats["rounds"].as_u64().unwrap_or(0)
             ));
         }
@@ -697,6 +854,10 @@ mod tests {
         assert_eq!(report["file_count"], 1);
         assert_eq!(report["directory_count"], 1);
         assert_eq!(report["measurements"]["read_dir_only"]["rounds"], 2);
+        assert!(report["measurements"]["read_dir_only"]["p95_us"].is_null());
+        assert!(report["measurements"]["read_dir_only"]["p99_us"].is_null());
+        assert_eq!(report["warmup_rounds"], 0);
+        assert!(report["filesystem"]["class"].is_string());
         assert_eq!(report["path_redacted"], true);
         assert!(root.join("one.png").exists());
 
@@ -704,10 +865,51 @@ mod tests {
     }
 
     #[test]
+    fn benchmarks_with_unmeasured_warmups_and_rotating_order() {
+        let unique = format!("ccd-warmup-test-{}", now_unix_seconds());
+        let root = std::env::temp_dir().join(unique);
+        fs::create_dir(&root).expect("create test directory");
+        fs::write(root.join("one.png"), b"fixture").expect("create fixture");
+
+        let report = benchmark_dir_with_options(&root, 3, 2).expect("benchmark should work");
+        assert_eq!(report["rounds"], 3);
+        assert_eq!(report["warmup_rounds"], 2);
+        assert_eq!(report["cache_mode"], "os_managed_not_flushed");
+        assert_eq!(report["measurement_order"], "rotating_start_per_round");
+        assert_eq!(
+            report["measurements"]["read_dir_only"]["samples_us"]
+                .as_array()
+                .unwrap()
+                .len(),
+            3
+        );
+        assert!(report["measurements"]["read_dir_only"]["p95_us"].is_null());
+        assert!(root.join("one.png").exists());
+
+        fs::remove_dir_all(&root).expect("remove test directory");
+    }
+
+    #[test]
+    fn withholds_percentiles_until_the_minimum_sample_count() {
+        let small = TimingStats::new(vec![1; 39]).as_json();
+        assert!(small["p95_us"].is_null());
+        assert!(small["p99_us"].is_null());
+
+        let p95 = TimingStats::new(vec![1; 40]).as_json();
+        assert!(p95["p95_us"].is_number());
+        assert!(p95["p99_us"].is_null());
+
+        let p99 = TimingStats::new(vec![1; 200]).as_json();
+        assert!(p99["p99_us"].is_number());
+        assert_eq!(p99["samples_us"].as_array().unwrap().len(), 200);
+    }
+
+    #[test]
     fn rejects_invalid_round_counts() {
         let root = std::env::temp_dir();
         assert!(benchmark_dir(&root, 0).is_err());
-        assert!(benchmark_dir(&root, 21).is_err());
+        assert!(benchmark_dir(&root, MAX_BENCH_ROUNDS + 1).is_err());
+        assert!(benchmark_dir_with_options(&root, 1, MAX_WARMUP_ROUNDS + 1).is_err());
     }
 
     #[test]
@@ -788,6 +990,26 @@ mod tests {
         assert!(clean_synthetic_dir(&root, true).is_err());
         assert!(root.exists());
         fs::remove_dir_all(root).expect("remove test directory");
+    }
+
+    #[test]
+    fn html_benchmark_report_shows_filesystem_and_unavailable_percentiles() {
+        let stats = TimingStats::new(vec![10, 20]).as_json();
+        let report = json!({
+            "tool": "ComfyUI Catalog Doctor",
+            "version": "0.6.0",
+            "command": "bench-dir",
+            "result": {
+                "filesystem": {"type": "btrfs", "class": "local"},
+                "rounds": 2,
+                "warmup_rounds": 3,
+                "measurements": {"read_dir_only": stats}
+            }
+        });
+        let html = render_html_report(&report);
+        assert!(html.contains("btrfs (local)"));
+        assert!(html.contains("n/a (need 40 samples)"));
+        assert!(html.contains("n/a (need 200 samples)"));
     }
 
     #[test]
