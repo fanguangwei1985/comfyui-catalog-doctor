@@ -18,9 +18,11 @@
 - 分析保存的 `/object_info` JSON，支持 UTF-8、UTF-8 BOM、UTF-16LE BOM、UTF-16BE BOM。
 - 探测正在运行的 HTTP/HTTPS ComfyUI `/object_info` 接口。
 - 排序展示最大的节点定义和输入选项列表。
+- 对比两个节点目录快照，识别新增、删除和修改的节点定义。
+- 对 UI 工作流和 API Prompt 做节点类型覆盖检查（不是完整图结构校验）。
 - 对比目录枚举、`DirEntry::file_type` 和逐文件 Metadata 调用耗时。
 - 生成可重复使用的扁平合成 `.png` 占位文件目录。
-- 输出 JSON 和独立 HTML 报告。
+- 输出机器可读 JSON 和独立 HTML 报告。
 - 报告默认隐藏绝对路径和接口主机地址。
 - 删除合成测试目录必须同时通过所有权标记校验并显式指定 `--confirm`。
 
@@ -76,6 +78,22 @@ comfyui-catalog-doctor clean-synth --path ".\comfyui-input-5408" --confirm
 
 合成文件是零字节 `.png` 占位文件，不是真正的图片，不能放进工作流使用。`synth` 不会覆盖已有目录。清理命令必须找到本工具写入的精确所有权标记，并且必须提供 `--confirm`。
 
+### 比较升级前后的节点目录（v0.4.0）
+
+```sh
+comfyui-catalog-doctor compare --before old.json --after new.json --top 100 --html changes.html
+```
+
+比较完整目录的新增、删除和修改，包括大小未变化的内容修改；汇总不受展示行数限制。报告不输出原始选项值或文件路径，但节点名称仍可能敏感。
+
+### 检查工作流节点覆盖（v0.5.0）
+
+```sh
+comfyui-catalog-doctor check-workflow --catalog object_info.json --workflow workflow.json --html coverage.html
+```
+
+支持 UI 工作流和 API prompt 格式，统计目标目录中未列出的节点类型。不输出提示词、文件路径或控件值。前端专用节点可能正常缺席，子图不展开；这不是执行校验或插件安装器。
+
 ## 报告隐私
 
 - 现有目录扫描只读。
@@ -93,31 +111,19 @@ comfyui-catalog-doctor clean-synth --path ".\comfyui-input-5408" --confirm
 - 尚未直接完成 SMB/NFS/NAS 性能测试，因此不对网络存储性能作结论。
 - 实时探测目前要求接口无需额外认证请求头即可访问。
 - 节点大小是按序列化 JSON 和可识别选项数组估算，不等于前端实际内存占用。
+- `check-workflow` 只检查节点类型是否存在，不检查连线、必填输入、控件槽位、下拉选项、模型文件或嵌套子图。
 
-## 首轮 Windows 测试
+## 测试记录
 
-实际编译、单元测试和合成文件测试记录见 [docs/TEST_RESULTS.md](docs/TEST_RESULTS.md)。5,408、50,000、200,000 文件测试均在 Windows 本地卷进行，采用暖缓存重复测试，不是 NAS 测试。
+实际 Windows 本地卷基准数据和最新跨平台 CI 记录见 [docs/TEST_RESULTS.md](docs/TEST_RESULTS.md)。Windows 本地 SSD 数据不能代表 NAS/SMB/NFS 性能。
 
-## 版本历史
+## 开发与路线图
 
-见 [CHANGELOG.md](CHANGELOG.md)。原型已经经过 v0.1.0、v0.2.0、v0.3.0、v0.3.1 多轮迭代。
+- [CHANGELOG.md](CHANGELOG.md)：版本历史。
+- [docs/ROADMAP.md](docs/ROADMAP.md)：同类项目对照、项目边界和分阶段路线图。
+- [docs/RESEARCH_NOTES.md](docs/RESEARCH_NOTES.md)：最初的问题研究。
+- [CONTRIBUTING.md](CONTRIBUTING.md)：贡献指南。
 
 ## 许可证
 
 MIT，见 [LICENSE](LICENSE)。
-
-## 比较升级前后的节点目录（v0.4.0）
-
-```sh
-comfyui-catalog-doctor compare --before old.json --after new.json --top 100 --html changes.html
-```
-
-比较完整目录的新增、删除和修改，包括大小未变化的内容修改；汇总不受展示行数限制。报告不输出原始选项值或文件路径，但节点名称仍可能敏感。
-
-## 检查工作流节点覆盖（v0.5.0）
-
-```sh
-comfyui-catalog-doctor check-workflow --catalog object_info.json --workflow workflow.json --html coverage.html
-```
-
-支持 UI 工作流和 API prompt 格式，统计目标目录中未列出的节点类型。不输出提示词、文件路径或控件值。前端专用节点可能正常缺席，子图不展开；这不是执行校验或插件安装器。
