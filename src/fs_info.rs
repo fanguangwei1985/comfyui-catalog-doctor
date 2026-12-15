@@ -5,6 +5,9 @@ use std::path::Path;
 #[cfg(target_os = "linux")]
 use std::path::PathBuf;
 
+#[cfg(target_os = "windows")]
+use std::os::windows::ffi::OsStrExt;
+
 #[cfg(target_os = "linux")]
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct MountInfo {
@@ -81,6 +84,133 @@ fn classify_filesystem(filesystem_type: &str) -> &'static str {
     }
 }
 
+#[cfg(target_os = "windows")]
+fn classify_windows_filesystem(drive_type: u32, filesystem_type: &str) -> &'static str {
+    const DRIVE_REMOTE: u32 = 4;
+    if drive_type == DRIVE_REMOTE {
+        return "network_or_remote";
+    }
+
+    match filesystem_type.to_ascii_uppercase().as_str() {
+        "NTFS" | "REFS" | "FAT" | "FAT32" | "EXFAT" => "local",
+        _ => "unknown",
+    }
+}
+
+#[cfg(target_os = "windows")]
+fn windows_filesystem_info(path: &Path) -> Value {
+    use std::ptr;
+
+    const DRIVE_REMOTE: u32 = 4;
+
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        #[link_name = "GetVolumePathNameW"]
+        fn get_volume_path_name_w(
+            file_name: *const u16,
+            volume_path_name: *mut u16,
+            buffer_length: u32,
+        ) -> i32;
+        #[link_name = "GetDriveTypeW"]
+        fn get_drive_type_w(root_path_name: *const u16) -> u32;
+        #[link_name = "GetVolumeInformationW"]
+        fn get_volume_information_w(
+            root_path_name: *const u16,
+            volume_name_buffer: *mut u16,
+            volume_name_size: u32,
+            volume_serial_number: *mut u32,
+            maximum_component_length: *mut u32,
+            filesystem_flags: *mut u32,
+            filesystem_name_buffer: *mut u16,
+            filesystem_name_size: u32,
+        ) -> i32;
+    }
+
+    let absolute_path = std::path::absolute(path).unwrap_or_else(|_| path.to_path_buf());
+    let path_wide: Vec<u16> = absolute_path
+        .as_os_str()
+        .encode_wide()
+        .chain(std::iter::once(0))
+        .collect();
+    let mut volume_root = vec![0u16; 32_768];
+    let root_found = unsafe {
+        get_volume_path_name_w(
+            path_wide.as_ptr(),
+            volume_root.as_mut_ptr(),
+            volume_root.len() as u32,
+        )
+    };
+
+    if root_found == 0 {
+        return json!({
+            "type": null,
+            "class": "unknown",
+            "detected_by": "windows_volume_information_unavailable",
+            "mount_source_redacted": true
+        });
+    }
+
+    let drive_type = unsafe { get_drive_type_w(volume_root.as_ptr()) };
+    let mut volume_name = vec![0u16; 256];
+    let mut filesystem_name = vec![0u16; 64];
+    let information_found = unsafe {
+        get_volume_information_w(
+            volume_root.as_ptr(),
+            volume_name.as_mut_ptr(),
+            volume_name.len() as u32,
+            ptr::null_mut(),
+            ptr::null_mut(),
+            ptr::null_mut(),
+            filesystem_name.as_mut_ptr(),
+            filesystem_name.len() as u32,
+        )
+    };
+
+    if information_found == 0 {
+        return json!({
+            "type": null,
+            "class": if drive_type == DRIVE_REMOTE { "network_or_remote" } else { "unknown" },
+            "detected_by": "windows_drive_type",
+            "mount_source_redacted": true
+        });
+    }
+
+    let end = filesystem_name
+        .iter()
+        .position(|character| *character == 0)
+        .unwrap_or(filesystem_name.len());
+    let filesystem_type = String::from_utf16_lossy(&filesystem_name[..end]);
+    let filesystem_class = classify_windows_filesystem(drive_type, &filesystem_type);
+
+    json!({
+        "type": filesystem_type,
+        "class": filesystem_class,
+        "detected_by": "windows_volume_information",
+        "mount_source_redacted": true
+    })
+}
+
+#[cfg(all(test, target_os = "windows"))]
+mod windows_tests {
+    use super::*;
+
+    #[test]
+    fn classifies_remote_drives_separately_from_local_volumes() {
+        assert_eq!(classify_windows_filesystem(4, "NTFS"), "network_or_remote");
+        assert_eq!(classify_windows_filesystem(3, "NTFS"), "local");
+        assert_eq!(classify_windows_filesystem(3, "unknownfs"), "unknown");
+    }
+
+    #[test]
+    fn reports_windows_volume_type_without_exposing_paths() {
+        let report = filesystem_info(&std::env::temp_dir());
+        assert!(!report["type"].as_str().unwrap_or_default().is_empty());
+        assert_eq!(report["detected_by"], "windows_volume_information");
+        assert!(report.get("mount_point").is_none());
+        assert!(report.get("mount_source").is_none());
+    }
+}
+
 /// Return filesystem type and a coarse class when the operating system exposes it.
 /// Mount source, server name, mount point, and absolute target path are never returned.
 pub(crate) fn filesystem_info(path: &Path) -> Value {
@@ -111,7 +241,12 @@ pub(crate) fn filesystem_info(path: &Path) -> Value {
         })
     }
 
-    #[cfg(not(target_os = "linux"))]
+    #[cfg(target_os = "windows")]
+    {
+        windows_filesystem_info(path)
+    }
+
+    #[cfg(not(any(target_os = "linux", target_os = "windows")))]
     {
         let _ = path;
         json!({

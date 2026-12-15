@@ -78,7 +78,7 @@ Still outstanding for credible storage coverage:
 
 - [partial] Test on actual local storage and mounted NAS shares. Local NAS Btrfs synthetic runs are recorded; SMB/NFS mounts still need direct tests. Redact server names, mount points, and absolute paths.
 - [x] Add explicit warm-up rounds and configurable repetitions. Withhold p95/p99 below the documented sample thresholds.
-- [partial] Record OS, architecture, filesystem type, entry/file/directory counts, method, cache mode, and tool version. Linux mount type is detected; cross-platform filesystem identification and richer OS-version metadata remain.
+- [partial] Record OS, architecture, filesystem type, entry/file/directory counts, method, cache mode, and tool version. Linux and Windows filesystem types are detected; macOS identification and richer OS-version metadata remain.
 - [ ] Compare two benchmark reports only when their methods and environment metadata are compatible; show differences without declaring a universal winner.
 - [ ] Keep cold-cache testing opt-in and documented. Never flush system caches or change mount options automatically.
 - [ ] Test flat and nested layouts separately; the default flat test remains aligned with ComfyUI input-dropdown enumeration.
