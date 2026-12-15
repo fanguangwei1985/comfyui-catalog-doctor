@@ -72,7 +72,7 @@ Still outstanding for credible storage coverage:
 - Add a versioned JSON report schema and document stable fields, exit codes, and failure behavior.
 - Refresh test records whenever CI or real-machine tests change; label CI, unit tests, and hardware/filesystem measurements separately.
 - Add CLI smoke tests and fixtures for empty, malformed, oversized, and adversarial input.
-- Publish reproducible release artifacts for supported targets with SHA-256 checksums; do not claim a binary exists until it is attached and verified.
+- Upload 14-day Windows/Linux/macOS CI build artifacts for smoke testing; permanent release binaries and SHA-256 checksums remain pending.
 
 ### P1 — v0.6.x: storage benchmark credibility
 

@@ -9,6 +9,7 @@ All notable changes to this project are documented here.
 - Detect Linux filesystem type from mount information while redacting mount points and mount sources.
 - Verify entry, file, and directory counts across all benchmark methods to detect concurrent directory changes.
 - Add filesystem and sample-adequacy details to HTML reports.
+- Upload short-lived Windows, Linux, and macOS CI build artifacts for smoke testing.
 
 ## [0.5.0] - 2026-12-14
 
