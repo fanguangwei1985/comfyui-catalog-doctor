@@ -1,8 +1,22 @@
 # Test results
 
-Last updated: 2026-12-08
+Last updated: 2026-12-15
 
-## Build environment
+## v0.5.0 cross-platform CI
+
+The v0.5.0 commit `933ede0456ec301161ce34f1a2895e69ccb04285` passed GitHub Actions run [49152368742](https://github.com/fanguangwei1985/comfyui-catalog-doctor/actions/runs/49152368742).
+
+| GitHub runner | Format check | Tests | Clippy | Release build | Job |
+|---|---:|---:|---:|---:|---:|
+| `windows-latest` | Passed | 19 passed | Passed | Passed | Success |
+| `ubuntu-latest` | Passed | 19 passed | Passed | Passed | Success |
+| `macos-latest` | Passed | 19 passed | Passed | Passed | Success |
+
+This verifies the automated source/build checks on GitHub-hosted runners. It does **not** verify real NAS/SMB/NFS performance, ComfyUI end-to-end execution, cold-cache behavior, or concurrent generation workloads.
+
+## Initial Windows v0.3.1 build and benchmark
+
+### Build environment
 
 - Host: Windows x64 workstation
 - Rust: 1.96.0
@@ -10,7 +24,7 @@ Last updated: 2026-12-08
 - Build target: x86_64-pc-windows-msvc
 - Storage tests: local Windows volume, warm-cache repeated runs
 
-## Automated checks
+### Automated checks at v0.3.1
 
 | Check | Result |
 |---|---:|
@@ -19,7 +33,7 @@ Last updated: 2026-12-08
 | `cargo clippy --all-targets -- -D warnings` | Passed |
 | `cargo build --release` | Passed |
 
-The test suite includes UTF-16LE/BE decoding, dynamic COMBO options, local HTTP probe behavior, endpoint redaction, HTML escaping, read-only directory scans, synthetic-directory ownership markers, and guarded cleanup.
+The v0.3.1 test suite included UTF-16LE/BE decoding, dynamic COMBO options, local HTTP probe behavior, endpoint redaction, HTML escaping, read-only directory scans, synthetic-directory ownership markers, and guarded cleanup.
 
 ## Real ComfyUI snapshot
 
@@ -54,7 +68,7 @@ Synthetic directories were created on a local Windows volume, benchmarked, and t
 | 50,000 | 3 | 21,112 / 21,250 µs | 21,184 / 21,591 µs | 21,327 / 21,704 µs |
 | 200,000 | 3 | 83,241 / 87,133 µs | 86,549 / 89,107 µs | 85,842 / 88,379 µs |
 
-With only 3–5 rounds, p95 and p99 resolve to the highest observed sample, so these are smoke-test baselines rather than statistically strong tail-latency estimates. Use the maximum 20 rounds for more useful p95/p99 comparisons.
+With only 3–5 rounds, p95 and p99 resolve to the highest observed sample, so these are smoke-test baselines rather than statistically strong tail-latency estimates. The current benchmark allows up to 20 rounds; the next benchmark-methodology improvement should add explicit warm-up and a larger configurable sample count before making tail-latency claims.
 
 ### Interpretation
 
@@ -67,6 +81,6 @@ On this particular local Windows volume with warm-cache runs, the three methods 
 - NAS volume
 - Cold-cache runs
 - Concurrent ComfyUI generation while probing or scanning
-- Linux and macOS native builds (CI is configured, but those runners have not yet reported results)
+- Real filesystem performance comparisons on Linux and macOS (CI builds/tests are not storage benchmarks)
 
 Do not use the local SSD numbers as evidence about NAS or network-filesystem performance.
