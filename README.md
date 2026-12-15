@@ -18,6 +18,8 @@ The tool is read-only when inspecting existing files and does not install, patch
 - Analyze saved `/object_info` JSON (UTF-8, UTF-8 BOM, UTF-16LE BOM, UTF-16BE BOM).
 - Probe a live HTTP or HTTPS `/object_info` endpoint.
 - Rank the largest node definitions and input-choice arrays.
+- Compare two catalog snapshots and identify added, removed, and modified node definitions.
+- Check workflow node-type coverage against a saved catalog (not full graph validation).
 - Benchmark flat directory enumeration, `DirEntry::file_type`, and per-entry metadata calls.
 - Generate flat synthetic `.png` placeholder files for repeatable tests.
 - Export machine-readable JSON and self-contained HTML reports.
@@ -39,7 +41,7 @@ The executable is written to `target/release/comfyui-catalog-doctor.exe` on Wind
 
 ## Usage
 
-### Check a workflow against the target server
+### Check workflow node-type coverage
 
 ```sh
 comfyui-catalog-doctor check-workflow --catalog object_info.json --workflow workflow.json --html coverage.html
@@ -54,7 +56,6 @@ comfyui-catalog-doctor compare --before old.json --after new.json --top 100 --ht
 ```
 
 Reports added, removed, modified and unchanged node definitions, including equal-size edits, with byte and choice deltas. The totals cover all nodes; the row limit only affects the details. No raw option values or input paths are included. Node names can still be sensitive.
-
 
 ### Analyze a saved ComfyUI catalog
 
@@ -110,14 +111,18 @@ The synthetic files are zero-byte placeholders named `.png`; they are not valid 
 - No SMB/NFS/NAS performance claim is made until those mounts are tested directly.
 - Live probing currently expects an endpoint that can be accessed without an additional authentication header.
 - Catalog size estimates are based on serialized JSON node definitions and recognized choice arrays; they are diagnostic estimates, not frontend memory measurements.
+- `check-workflow` checks node-type presence only. It does not validate graph links, required inputs, widget slots, combo values, model files, or nested subgraphs.
 
-## Initial Windows test notes
+## Test results
 
-See [docs/TEST_RESULTS.md](docs/TEST_RESULTS.md) for the actual Windows build, test, and synthetic benchmark results. The 5,408-file, 50,000-file, and 200,000-file tests were run on a local Windows volume with warm-cache repetitions. They are not NAS results.
+See [docs/TEST_RESULTS.md](docs/TEST_RESULTS.md) for local Windows benchmark measurements and verified CI results. Local Windows SSD results are not NAS/SMB/NFS results.
 
-## Development history
+## Development and roadmap
 
-See [CHANGELOG.md](CHANGELOG.md). The prototype has gone through v0.1.0, v0.2.0, v0.3.0, and v0.3.1 iterations before being considered for public release.
+- [CHANGELOG.md](CHANGELOG.md) — release history.
+- [docs/ROADMAP.md](docs/ROADMAP.md) — reference-project review, scope boundaries, and prioritized roadmap.
+- [docs/RESEARCH_NOTES.md](docs/RESEARCH_NOTES.md) — original problem research.
+- [CONTRIBUTING.md](CONTRIBUTING.md) — contribution guidance.
 
 ## License
 
